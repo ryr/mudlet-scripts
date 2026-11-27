@@ -2795,6 +2795,433 @@ Bot.expect, Bot.awaiting, Bot.deadline, Bot.lookPending = nil, false, 0, nil
 Bot.playerInRoom = false
 Bot.set_room_fight(false)
 
+-- ===== 36. слепота: ждём «Вы прозрели!», иначе пробуем снять =====
+timers = {}
+assist_who = nil
+group_count, pet_count = 1, 0
+Bot.state, Bot.paused = "walk", false
+Bot.zone = "testzone"
+Bot.route = { steps = { { dir = "север", room = 100 }, { dir = "восток", room = 102 } } }
+Bot.i, Bot.expect, Bot.awaiting = 2, nil, false
+Bot.deadline, Bot.waitUntil, Bot.lookPending = 0, 0, nil
+Bot.walk_repair, Bot.jump = nil, nil
+Bot.recover = { step = 0, count = 0, fails = 0 }
+Bot.doorAttempts, Bot.hold = 0, nil
+Bot.combat.attacked, Bot.combat.engagedAt, Bot.combat.room = true, 0, "101"
+Bot.combat.attempts, Bot.combat.refreshed, Bot.combat.skipRoom = 0, nil, nil
+Bot.mobs = {}
+Bot.playerInRoom = false
+Bot.battle = false
+Bot.hp, Bot.hpMax, Bot.mv, Bot.mvMax = 1000, 1000, 1000, 1000
+Bot.config.restBelow, Bot.config.restAbove, Bot.config.lowHpPercent = 0, 0, 0
+Bot.config.blindWait, Bot.config.blindCureEvery, Bot.config.blindTimeout = 5, 5, 60
+Bot.config.blindCure = "к слово.св"
+Bot.set_room_fight(false)
+Bot.blind, Bot.blindAt, Bot.blindCureAt, Bot.blindWarned = false, 0, 0, nil
+msdp.ROOM = { VNUM = "101", NAME = "Склад", EXITS = { e = 102 } }
+Bot.room.vnum, Bot.room.name, Bot.lastRoomVnum = "101", "Склад", "101"
+Bot.config.mobSource = "text"
+sent = {}
+expanded = {}
+
+Bot.expect, Bot.awaiting, Bot.deadline = "100", false, Bot.now() + 3
+Bot.on_text_line("Вы ослепли! -------------- [ СЛЕПА ]")
+check(Bot.blind == true, "слепота: состояние включено")
+check(Bot.expect == nil and Bot.awaiting == false, "слепота: ожидание хода снято")
+Bot.walk.pulse()
+check(#sent == 0, "слепота: ход не отправляется (получено: " .. tostring(sent[#sent]) .. ")")
+Bot.tick(Bot.gen)
+check(#sent == 0, "слепота: тик не шлёт ход")
+check(#expanded == 0, "слепота: заклинание сразу не шлём (ждём blindWait)")
+
+-- через blindWait пробуем снять слепоту сами
+Bot.blindAt = Bot.now() - 6
+Bot.tick(Bot.gen)
+check(expanded[#expanded] == "к слово.св", "слепота: пробуем снять (получено: " ..
+  tostring(expanded[#expanded]) .. ")")
+local blind_cures = #expanded
+Bot.tick(Bot.gen)
+check(#expanded == blind_cures, "слепота: повтор снятия не чаще blindCureEvery")
+
+-- «Здесь темно…» не подменяет список целей, пока слепы
+Bot.mobs = { "Золотистый муравей сидит тут." }
+room_block("Склад", { "Здесь темно..." })
+prompt(PEACE)
+check(Bot.blind == true, "слепота: тёмный блок не снимает состояние")
+check(Bot.mobs[1] == "Золотистый муравей сидит тут.",
+  "слепота: тёмный блок не затёр цели")
+
+-- прозрели: обновляем комнату и продолжаем
+Bot.on_text_line("Вы прозрели!")
+check(Bot.blind == false, "прозрение: состояние снято")
+check(sent[#sent] == "look краткий", "прозрение: обновляем комнату (получено: " ..
+  tostring(sent[#sent]) .. ")")
+room_block("Склад", {})
+prompt(PEACE)
+check(sent[#sent] == "восток", "прозрение: маршрут продолжается (получено: " ..
+  tostring(sent[#sent]) .. ")")
+
+-- таймаут: слепота не снимается — стоп
+Bot.blind, Bot.blindAt, Bot.blindCureAt, Bot.blindWarned = true, Bot.now() - 61, 0, nil
+Bot.state, Bot.paused = "walk", false
+Bot.i, Bot.expect, Bot.awaiting = 2, nil, false
+Bot.deadline, Bot.lookPending = 0, nil
+Bot.lastFail = ""
+Bot.tick(Bot.gen)
+check(Bot.state == "idle" and Bot.lastFail:find("ослеп", 1, true) ~= nil,
+  "слепота: по таймауту стоп (получили: " .. tostring(Bot.lastFail) .. ")")
+
+-- бот не запущен: слепота только запоминается, без сообщений и команд
+local saved_warn, saved_echo = Bot.warn, Bot.echo
+local idle_warns, idle_echoes = 0, 0
+Bot.warn = function(msg) idle_warns = idle_warns + 1; saved_warn(msg) end
+Bot.echo = function(msg) idle_echoes = idle_echoes + 1; saved_echo(msg) end
+
+Bot.state, Bot.paused = "idle", false
+Bot.route = { steps = {} }
+Bot.loop.list, Bot.loop.idx, Bot.loop.deleteAt = {}, 0, {}
+Bot.circle_counter, Bot.instanceQuery = 0, nil
+Bot.blind, Bot.blindAt, Bot.blindCureAt, Bot.blindWarned = false, 0, 0, nil
+sent = {}
+expanded = {}
+Bot.on_text_line("Вы ослепли! -------------- [ СЛЕПА ]")
+check(Bot.blind == true, "слепота без бота: состояние запоминается")
+check(idle_warns == 0, "слепота без бота: сообщения нет (получено " .. idle_warns .. ")")
+Bot.blindAt = Bot.now() - 30
+Bot.tick(Bot.gen)
+check(#sent == 0 and #expanded == 0, "слепота без бота: команд нет")
+Bot.on_text_line("Вы прозрели!")
+check(Bot.blind == false, "прозрение без бота: состояние снято")
+check(idle_echoes == 0, "прозрение без бота: сообщения нет (получено " .. idle_echoes .. ")")
+
+-- старт слепым: одно сообщение и отсчёт ожидания заново
+Bot.state, Bot.route, Bot.i = "idle", { steps = {} }, 1
+Bot.blind, Bot.blindAt, Bot.blindCureAt, Bot.blindWarned = true, Bot.now() - 600, 0, nil
+local start_warns = idle_warns
+Bot.walk_begin()
+check(idle_warns == start_warns + 1,
+  "старт слепым: одно предупреждение (получено " .. (idle_warns - start_warns) .. ")")
+check(Bot.now() - (Bot.blindAt or 0) < 5, "старт слепым: отсчёт ожидания начат заново")
+
+Bot.warn, Bot.echo = saved_warn, saved_echo
+
+-- ===== 37. via/requires и авто-разделение маршрута по зонам =====
+Bot.state, Bot.paused = "idle", false
+Bot.record_reset()
+Bot.loop.list, Bot.loop.idx, Bot.loop.deleteAt = {}, 0, {}
+Bot.queue, Bot.requiresTried, Bot.depPending = {}, {}, false
+
+-- via + requires сохраняются и дают команду портала
+Bot.save_zone("viareq", {
+  entry = { vnum = "113150", via = "портал", maxdiff = 3,
+            num = 134, title = "Преисподняя" },
+  requires = { "кладба" },
+  steps = { { dir = "юг", room = 134002 } },
+})
+Bot.zones["viareq"] = nil
+local vr = Bot.read_zone("viareq")
+check(vr and vr.entry.via == "портал" and vr.entry.maxdiff == 3,
+  "via: портал сохранён и прочитан")
+check(vr and #vr.requires == 1 and vr.requires[1] == "кладба",
+  "requires: зависимость сохранена и прочитана")
+check(vr and Bot.entry_command(vr.entry, 3) == "гг !обл созда портал +3",
+  "via: команда создания области через портал")
+
+-- разбор «Через огненный портал» и запоминание смежной зоны
+Bot.record.name = "кладба"
+Bot.record.entry = { vnum = "113150", dir = "юг", maxdiff = 3,
+                     num = 113, title = "Кладбище" }
+Bot.record.steps = {}
+Bot.probe_reset()
+feed("Наличие смежных зон:")
+feed(" Через огненный портал: [134] Преисподняя")
+feed("                        Сложность макс: 3, текущая: 0, прохождений: 2")
+feed("")
+check(Bot.record.adjacent and #Bot.record.adjacent == 1 and
+  Bot.record.adjacent[1].via == "портал" and
+  Bot.record.adjacent[1].num == 134 and
+  Bot.record.adjacent[1].maxdiff == 3,
+  "обл и: портал, номер и сложность разобраны")
+check(Bot.record.entry.dir == "юг" and Bot.record.entry.title == "Кладбище",
+  "обл и: основной вход не перезаписан смежной зоной")
+
+-- авто-разделение: кладба → преисподняя
+Bot.record_reset()
+Bot.save_zone("кладба", {
+  steps = { { dir = "юг", room = 1 } },
+  final_steps = { { cmd = "СТАРЫЙ_ФИНАЛ" } },
+})
+Bot.save_zone("преисподняя", {
+  steps = { { dir = "север", room = 1 } },
+  final_steps = { { cmd = "ФИНАЛ_ПРЕИСПОДНЕЙ" } },
+})
+Bot.zones["кладба"], Bot.zones["преисподняя"] = nil, nil
+msdp.ROOM = { VNUM = 113150, NAME = "Трон Королей", AREA = "Кладбище", EXITS = {} }
+Bot.on_msdp_room()
+Bot.command("запись", "старт кладба")
+-- запись начата уже в кладбище: основной вход задаём вручную
+Bot.record.entry = { vnum = "113150", dir = "юг", maxdiff = 3,
+                     num = 113, title = "Кладбище" }
+Bot.record.mainEntered = true
+Bot.record.area = "Кладбище"
+Bot.record.prevVnum = "113150"
+
+-- два шага в первой зоне
+Bot.record_on_send("запад")
+msdp.ROOM = { VNUM = 113149, NAME = "Скользкий коридорчик", AREA = "Кладбище", EXITS = {} }
+Bot.on_msdp_room()
+Bot.record_on_send("восток")
+msdp.ROOM = { VNUM = 113150, NAME = "Трон Королей", AREA = "Кладбище", EXITS = {} }
+Bot.on_msdp_room()
+check(#Bot.record.steps == 2, "авто-разделение: шаги первой зоны записаны")
+
+-- «обл и» на границе и переход порталом
+Bot.probe_reset()
+feed("Наличие смежных зон:")
+feed(" Через огненный портал: [134] Преисподняя")
+feed("                        Сложность макс: 3, текущая: 0, прохождений: 2")
+feed("")
+Bot.record_on_send("войти")
+msdp.ROOM = { VNUM = 134001, NAME = "Дорога в преисподнюю", AREA = "Преисподняя", EXITS = {} }
+Bot.on_msdp_room()
+check(#Bot.record.pending == 1 and Bot.record.pending[1].name == "кладба",
+  "авто-разделение: кладба отложена")
+check(#Bot.record.pending == 1 and #Bot.record.pending[1].steps == 2,
+  "авто-разделение: в кладбе остались только её шаги")
+check(Bot.record.name == "преисподняя" and Bot.record.entry.via == "портал" and
+  Bot.record.entry.maxdiff == 3,
+  "авто-разделение: новая зона и вход через портал")
+check(Bot.record.requires and Bot.record.requires[1] == "кладба",
+  "авто-разделение: зависимость от кладбы записана")
+check(#Bot.record.steps == 1 and Bot.record.steps[1].cmd == "войти" and
+  tostring(Bot.record.steps[1].room) == "113150",
+  "авто-разделение: войти — первый шаг преисподней")
+
+-- дальнейшие шаги пишутся в новую запись
+Bot.record_on_send("юг")
+msdp.ROOM = { VNUM = 134002, NAME = "Зал суда", AREA = "Преисподняя", EXITS = {} }
+Bot.on_msdp_room()
+check(#Bot.record.steps == 2 and tostring(Bot.record.steps[2].room) == "134002",
+  "авто-разделение: шаги преисподней пишутся отдельно")
+
+-- сохраняем оба файла
+Bot.command("запись", "стоп")
+Bot.zones["кладба"], Bot.zones["преисподняя"] = nil, nil
+local kz = Bot.read_zone("кладба")
+local pz = Bot.read_zone("преисподняя")
+check(kz and #kz.steps == 2 and kz.final_steps == nil,
+  "авто-разделение: кладба сохранена без шагов преисподней")
+check(pz and pz.entry and pz.entry.via == "портал" and pz.entry.maxdiff == 3 and
+  pz.requires and pz.requires[1] == "кладба",
+  "авто-разделение: преисподняя сохранена с порталом и зависимостью")
+check(pz and pz.final_steps and pz.final_steps[1].cmd == "ФИНАЛ_ПРЕИСПОДНЕЙ",
+  "авто-разделение: final_steps остались у последней зоны")
+check(pz and #pz.steps == 2 and pz.steps[1].cmd == "войти" and
+  tostring(pz.steps[2].room) == "134002",
+  "авто-разделение: шаги преисподней сохранены")
+
+-- авто-разделение направлением
+Bot.record_reset()
+Bot.zones["dirfirst"], Bot.zones["вторая"] = nil, nil
+msdp.ROOM = { VNUM = 500010, NAME = "Первая", AREA = "Первая", EXITS = {} }
+Bot.on_msdp_room()
+Bot.command("запись", "старт dirfirst")
+Bot.record.entry = { vnum = "500010", dir = "юг", maxdiff = 1,
+                     num = 500, title = "Первая" }
+Bot.record.mainEntered = true
+Bot.record.area = "Первая"
+Bot.record.prevVnum = "500010"
+Bot.probe_reset()
+feed("Наличие смежных зон:")
+feed(" На востоке: [600] Вторая")
+feed(" Сложность макс: 2, текущая: 0, прохождений: 0")
+feed("")
+Bot.record_on_send("восток")
+msdp.ROOM = { VNUM = 600001, NAME = "Вторая", AREA = "Вторая", EXITS = {} }
+Bot.on_msdp_room()
+check(Bot.record.name == "вторая" and Bot.record.entry.dir == "восток" and
+  Bot.record.entry.maxdiff == 2 and Bot.record.requires[1] == "dirfirst",
+  "авто-разделение: направление и зависимость")
+check(#Bot.record.steps == 1 and Bot.record.steps[1].dir == "восток" and
+  tostring(Bot.record.steps[1].room) == "600001",
+  "авто-разделение: ход остался первым шагом новой зоны")
+Bot.command("запись", "стоп")
+Bot.zones["dirfirst"], Bot.zones["вторая"] = nil, nil
+local dz = Bot.read_zone("вторая")
+check(dz and dz.entry.dir == "восток" and #dz.steps == 1,
+  "авто-разделение: файл направления сохранён")
+
+-- ===== 38. зависимости зон: преисподняя требует кладбу =====
+Bot.state, Bot.zone, Bot.route, Bot.i = "idle", nil, nil, 0
+Bot.paused = false
+Bot.queue, Bot.requiresTried, Bot.depPending = {}, {}, false
+Bot.save_zone("depbase", { steps = { { dir = "юг", room = 200 } } })
+Bot.save_zone("deptarget", {
+  entry = { vnum = "200", dir = "юг", maxdiff = 1, num = 200, title = "Цель" },
+  requires = { "depbase" },
+  steps = { { dir = "юг", room = 201 } },
+})
+Bot.zones["depbase"], Bot.zones["deptarget"] = nil, nil
+msdp.ROOM = { VNUM = 100, NAME = "Старт", AREA = "Город", EXITS = {} }
+Bot.on_msdp_room()
+sent = {}
+Bot.start({ "deptarget" })
+check(Bot.zone == "depbase" and Bot.depPending == true,
+  "зависимость: кладба поставлена перед преисподней")
+check(#Bot.queue == 1 and Bot.queue[1] == "deptarget",
+  "зависимость: цель ждёт в очереди")
+
+-- после зависимости бот на клетке входа — цель стартует
+Bot.zone, Bot.route = "depbase", { steps = { { dir = "юг", room = 200 } } }
+Bot.i = 2
+msdp.ROOM = { VNUM = 200, NAME = "Вход", AREA = "Вход", EXITS = {} }
+Bot.on_msdp_room()
+sent = {}
+Bot.finish_zone("тест")
+check(Bot.zone == "deptarget" and Bot.state == "entry",
+  "зависимость: после кладбы стартует преисподняя")
+check(sent[#sent] == "гг !обл созда юг +1",
+  "зависимость: создаётся область цели (получено " .. tostring(sent[#sent]) .. ")")
+
+-- уже на входе: зависимость не перезапускается
+Bot.state, Bot.zone, Bot.route, Bot.i = "idle", nil, nil, 0
+Bot.queue, Bot.requiresTried, Bot.depPending = {}, {}, false
+Bot.zones["deptarget"] = nil
+msdp.ROOM = { VNUM = 200, NAME = "Вход", AREA = "Вход", EXITS = {} }
+Bot.on_msdp_room()
+sent = {}
+Bot.start({ "deptarget" })
+check(Bot.zone == "deptarget" and Bot.state == "entry",
+  "зависимость: на клетке входа цель стартует сразу")
+check(#Bot.queue == 0 and Bot.depPending == false,
+  "зависимость: кладба повторно не поставлена")
+
+-- после зависимости не на входе — стоп с понятной ошибкой
+Bot.state, Bot.zone, Bot.route, Bot.i = "idle", nil, nil, 0
+Bot.queue, Bot.depPending = {}, false
+Bot.requiresTried = { deptarget = true }
+msdp.ROOM = { VNUM = 100, NAME = "Старт", AREA = "Город", EXITS = {} }
+Bot.on_msdp_room()
+Bot.lastFail = ""
+Bot.begin_zone("deptarget")
+check(Bot.state == "idle" and Bot.lastFail:find("не на входе", 1, true) ~= nil,
+  "зависимость: после неё не на входе — стоп")
+
+-- нет файла зависимости
+Bot.save_zone("nodep", {
+  requires = { "nope" }, steps = { { dir = "юг", room = 1 } },
+})
+Bot.zones["nodep"] = nil
+Bot.state, Bot.lastFail = "idle", ""
+Bot.begin_zone("nodep")
+check(Bot.lastFail:find("нет файла зависимости", 1, true) ~= nil,
+  "зависимость: нет файла — ошибка")
+
+-- цикл зависимостей не зацикливает бота
+Bot.save_zone("cyclea", {
+  entry = { vnum = "900", dir = "юг", maxdiff = 1 },
+  requires = { "cycleb" }, steps = { { dir = "юг", room = 1 } },
+})
+Bot.save_zone("cycleb", {
+  entry = { vnum = "901", dir = "юг", maxdiff = 1 },
+  requires = { "cyclea" }, steps = { { dir = "юг", room = 2 } },
+})
+Bot.zones["cyclea"], Bot.zones["cycleb"] = nil, nil
+Bot.state, Bot.queue, Bot.requiresTried, Bot.depPending, Bot.lastFail =
+  "idle", {}, {}, false, ""
+msdp.ROOM = { VNUM = 50, NAME = "Старт", AREA = "Город", EXITS = {} }
+Bot.on_msdp_room()
+Bot.start({ "cyclea" })
+check(Bot.lastFail ~= "" and (Bot.lastFail:find("не на входе", 1, true) ~= nil or
+  Bot.lastFail:find("цикл", 1, true) ~= nil),
+  "зависимость: цикл не зацикливает бота")
+
+-- круг разворачивает зависимости
+Bot.save_zone("circbase", { steps = { { dir = "юг", room = 1 } } })
+Bot.save_zone("circtarget", { requires = { "circbase" }, steps = { { dir = "юг", room = 2 } } })
+Bot.zones["circbase"], Bot.zones["circtarget"] = nil, nil
+Bot.state = "walk"
+Bot.loop = { list = {}, idx = 0, deleteAt = {} }
+Bot.command("круг", "circtarget")
+check(#Bot.loop.list == 2 and Bot.loop.list[1] == "circbase" and
+  Bot.loop.list[2] == "circtarget", "круг: зависимости развёрнуты")
+Bot.command("круг", "стоп")
+
+-- .бот запись вход + портал
+Bot.state, Bot.zone, Bot.route, Bot.i = "record", nil, nil, 0
+Bot.record.name = "portalentry"
+Bot.record.entry = { vnum = "113150" }
+Bot.command("запись", "вход + портал 3")
+check(Bot.record.entry.via == "портал" and Bot.record.entry.maxdiff == 3 and
+  not Bot.record.entry.dir, "запись: вход через портал задан вручную")
+Bot.record_reset()
+
+-- миграция: кладба и преисподняя лежат раздельно
+local kfile = dofile(BASE .. "zones/кладба.lua")
+local pfile = dofile(BASE .. "zones/преисподняя.lua")
+check(kfile and #kfile.steps > 0 and
+  tostring(kfile.steps[#kfile.steps].room) == "113150" and
+  kfile.final_steps == nil,
+  "миграция: кладба заканчивается на 113150 без final_steps")
+check(pfile and pfile.entry.via == "портал" and pfile.entry.maxdiff == 3 and
+  pfile.requires and pfile.requires[1] == "кладба" and
+  #pfile.steps > 0 and pfile.steps[1].cmd == "войти" and
+  tostring(pfile.steps[1].room) == "113150",
+  "миграция: преисподняя с порталом и зависимостью")
+
+-- read_zone читает реальные файлы
+local function copy_zone_file(name)
+  local src = io.open(BASE .. "zones/" .. name .. ".lua", "rb")
+  local body = src:read("*a")
+  src:close()
+  local dst = io.open(Bot.zone_path(name), "wb")
+  dst:write(body)
+  dst:close()
+end
+copy_zone_file("кладба")
+copy_zone_file("преисподняя")
+Bot.zones["кладба"], Bot.zones["преисподняя"] = nil, nil
+local mk = Bot.read_zone("кладба")
+local mp = Bot.read_zone("преисподняя")
+check(mk and #mk.steps == 180 and mk.final_steps == nil,
+  "read_zone: кладба прочитана")
+check(mp and mp.entry.via == "портал" and #mp.steps == 122 and
+  mp.requires[1] == "кладба",
+  "read_zone: преисподняя прочитана с via/requires")
+
+-- реальный маршрут: на входе 113150 преисподняя создаёт область через портал
+Bot.state, Bot.zone, Bot.route, Bot.i = "idle", nil, nil, 0
+Bot.queue, Bot.requiresTried, Bot.depPending = {}, {}, false
+msdp.ROOM = { VNUM = 113150, NAME = "Трон Королей", AREA = "Кладбище", EXITS = {} }
+Bot.on_msdp_room()
+sent = {}
+Bot.start({ "преисподняя" })
+check(Bot.zone == "преисподняя" and Bot.state == "entry" and
+  sent[#sent] == "гг !обл созда портал +3",
+  "реальный маршрут: преисподняя создаёт портал (получено " ..
+  tostring(sent[#sent]) .. ")")
+Bot.stop("тест")
+Bot.state, Bot.zone, Bot.route, Bot.i = "idle", nil, nil, 0
+Bot.queue, Bot.requiresTried, Bot.depPending = {}, {}, false
+
+-- реальный requires: из города «преисподняя» сначала ставит кладбу
+msdp.ROOM = { VNUM = 100, NAME = "Город", AREA = "Город", EXITS = {} }
+Bot.on_msdp_room()
+sent = {}
+Bot.start({ "преисподняя" })
+check(Bot.zone == "кладба" and Bot.depPending == true and
+  #Bot.queue == 1 and Bot.queue[1] == "преисподняя",
+  "реальный requires: сначала кладба, потом преисподняя")
+Bot.stop("тест")
+Bot.state, Bot.zone, Bot.route, Bot.i = "idle", nil, nil, 0
+Bot.queue, Bot.requiresTried, Bot.depPending = {}, {}, false
+Bot.expect, Bot.awaiting, Bot.deadline, Bot.lookPending = nil, false, 0, nil
+Bot.blind, Bot.blindAt, Bot.blindCureAt, Bot.blindWarned = false, 0, 0, nil
+Bot.playerInRoom = false
+Bot.set_room_fight(false)
+assist_who = nil
+group_count, pet_count = 1, 0
+
 io.write("\nИтог: ", errors == 0 and "все проверки пройдены" or (errors .. " ошибок"), "\n")
 os.exit(errors == 0 and 0 or 1)
 

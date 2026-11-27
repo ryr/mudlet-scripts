@@ -29,6 +29,8 @@
 --   Bot.zones[зона] = {
 --     entry = { vnum = "100051", dir = "юг", maxdiff = 2,        -- вход в зону
 --               num = 472, title = "Королевский фрегат" },
+--     -- или entry = { vnum = "113150", via = "портал", ... }
+--     requires = { "кладба" },       -- зоны, нужные, чтобы дойти до entry.vnum
 --     steps = {
 --       { dir = "юг", room = 506022 },     -- ход; room = ожидаемый VNUM после хода
 --       { cmd = "вл $tempMoney;снять 500000", room = 506023 }, -- действие в комнате
@@ -64,6 +66,13 @@ local config_defaults = {
   groupFightProbe   = 10,   -- сек: перепроверка комнаты look'ом, пока ждём
   groupFightIdle    = 5,    -- сек: тишина в боевых строках перед перепроверкой
   groupFightTimeout = 300,  -- сек: максимум ожидания боя (0 = без ограничения)
+  -- Слепота: сервер показывает «Здесь темно…», а look обрабатывается вне очереди
+  -- и приходит раньше заклинания снятия — бот «видит» пустую комнату. Пока не
+  -- прозрели, маршрут стоит; через blindWait пробуем снять слепоту сами.
+  blindWait      = 5,        -- сек: ждём «Вы прозрели!» перед попыткой снять
+  blindCure      = "к слово.св", -- команда снятия слепоты ("" = не пробовать)
+  blindCureEvery = 5,        -- сек: повтор попытки снятия
+  blindTimeout   = 60,       -- сек: слепота не снимается — стоп (0 = ждать всегда)
   -- В группе выключать не нужно: botkill считает номера от group_count,
   -- поэтому согрупники под удар не попадают. Включайте, если драться
   -- в комнате с игроками вообще не хотите.
@@ -119,6 +128,11 @@ Bot.roomFightAt = Bot.roomFightAt or 0
 Bot.roomFightProbeAt = Bot.roomFightProbeAt or 0
 Bot.roomFightWarned = Bot.roomFightWarned or nil
 Bot.fightNoiseAt = Bot.fightNoiseAt or 0
+-- слепота: «Вы ослепли!» → ждём «Вы прозрели!» (см. Bot.blind_tick)
+Bot.blind = Bot.blind or false
+Bot.blindAt = Bot.blindAt or 0
+Bot.blindCureAt = Bot.blindCureAt or 0
+Bot.blindWarned = Bot.blindWarned or nil
 
 Bot.hp = Bot.hp or 0
 Bot.hpMax = Bot.hpMax or 0
@@ -524,6 +538,104 @@ function Bot.fight_start_line(line)
     s:find(" в бой на стороне", 1, true) ~= nil
 end
 
+-- ===================== слепота =====================
+-- «Вы ослепли!»: комната показывается как «Здесь темно…», существ не видно, а
+-- look сервер обрабатывает вне очереди — он приходит раньше заклинания снятия.
+-- Поэтому, пока не прозрели, маршрут стоит: ходы и look не шлём (иначе бот
+-- «увидит» пустую комнату и уйдёт), а через blindWait пробуем снять слепоту.
+Bot.blind_patterns = { "^Вы ослепли" }
+Bot.sight_patterns = { "^Вы прозрели" }
+
+function Bot.line_matches(patterns, line)
+  local s = Bot.trim(line or "")
+  if s == "" then return false end
+  for _, pattern in ipairs(patterns) do
+    if s:find(pattern) then return true end
+  end
+  return false
+end
+
+function Bot.blind_line(line) return Bot.line_matches(Bot.blind_patterns, line) end
+function Bot.sight_line(line) return Bot.line_matches(Bot.sight_patterns, line) end
+
+-- комната в блоке тёмная (слепота или нет света): существ не видно
+function Bot.block_dark()
+  for _, line in ipairs(Bot.block.lines or {}) do
+    if tostring(line):find("^Здесь темно") then return true end
+  end
+  return false
+end
+
+function Bot.clear_blind(reason)
+  if not Bot.blind then return false end
+  Bot.blind = false
+  Bot.blindAt, Bot.blindCureAt, Bot.blindWarned = 0, 0, nil
+  Bot.dbg("[blind] прозрел: " .. tostring(reason or "?"))
+  return true
+end
+
+function Bot.on_blind()
+  if Bot.blind then
+    -- ослепили снова: продлеваем ожидание и сбрасываем попытку снятия
+    Bot.blindAt = Bot.now()
+    Bot.blindCureAt = 0
+    return
+  end
+  Bot.blind = true
+  Bot.blindAt = Bot.now()
+  Bot.blindCureAt = 0
+  Bot.blindWarned = nil
+  -- ход мог не пройти, а ожидание осталось: сверку сделаем на прозрении
+  Bot.expect, Bot.awaiting, Bot.deadline = nil, false, 0
+  Bot.lookPending = nil
+  -- пока бот не запущен, только запоминаем состояние: без сообщений и команд
+  if Bot.running() then
+    Bot.warn("<orange>Ослеп: маршрут ждёт, пока не прозрею")
+  else
+    Bot.dbg("[blind] ослеп (бот не запущен) — ждём прозрения без действий")
+  end
+end
+
+function Bot.on_sight()
+  if not Bot.clear_blind("Вы прозрели") then return end
+  Bot.expect, Bot.awaiting, Bot.deadline = nil, false, 0
+  -- бот не запущен: просто снимаем состояние, без сообщений и look
+  if not Bot.running() then
+    Bot.dbg("[blind] прозрел (бот не запущен)")
+    return
+  end
+  Bot.echo("<green>Прозрел: обновляю комнату")
+  -- пока были слепы, ход мог пройти, а шаг не сдвинулся
+  if Bot.walk and Bot.walk.resync then Bot.walk.resync() end
+  Bot.send("look краткий")
+end
+
+-- тик слепоты: ждём, потом пробуем снять сами, по таймауту — стоп
+function Bot.blind_tick()
+  if not Bot.blind then return false end
+  local now = Bot.now()
+  local wait = tonumber(Bot.config.blindWait) or 5
+  if now - (Bot.blindAt or 0) >= wait then
+    local cure = tostring(Bot.config.blindCure or "")
+    local every = tonumber(Bot.config.blindCureEvery) or 5
+    if Bot.trim(cure) ~= "" and now - (Bot.blindCureAt or 0) >= every then
+      Bot.blindCureAt = now
+      Bot.dbg("[blind] пробую снять слепоту: " .. cure)
+      Bot.run_action(cure)
+    end
+  end
+  local timeout = tonumber(Bot.config.blindTimeout) or 60
+  if timeout > 0 and now - (Bot.blindAt or 0) >= timeout and not Bot.blindWarned then
+    Bot.blindWarned = true
+    if Bot.state ~= "idle" then
+      Bot.fail("ослеп и не могу снять слепоту (" .. tostring(timeout) .. "с)")
+    else
+      Bot.warn("<orange>Слепота не снимается " .. tostring(timeout) .. "с")
+    end
+  end
+  return true
+end
+
 -- конец комнатного блока (промпт): содержимое блока становится «мобами комнаты».
 -- Если блок не открывался (промпт без описания комнаты), старые цели сохраняем:
 -- так события между блоками («зайчик припрыгал с севера») не подменяют список.
@@ -538,6 +650,10 @@ function Bot.commit_packet()
   -- бой в комнате считаем по блоку до его очистки, а применяем в конце — после
   -- обновления Bot.playerInRoom (его смотрит Bot.in_group)
   local block_fight = Bot.block_in_fight()
+  -- слепота: «Здесь темно…» — существ не видно, цели не подменяем.
+  -- Блок из видимой комнаты слепоту не снимает: он мог быть запрошен до неё.
+  local block_dark = Bot.block_dark()
+  local keep_mobs = Bot.blind and block_dark
   local text, color = {}, {}
   for _, line in ipairs(Bot.block.lines) do
     if not Bot.is_service_line(line) then text[#text + 1] = line end
@@ -574,14 +690,16 @@ function Bot.commit_packet()
     source, mobs = "color", color
   end
 
-  Bot.mobs = {}
-  -- боевые/эмоциональные строки — не существа (моб ударил, сказал, умер…)
-  for _, line in ipairs(mobs) do
-    if not Bot.is_action_line(line) then Bot.mobs[#Bot.mobs + 1] = line end
+  if not keep_mobs then
+    Bot.mobs = {}
+    -- боевые/эмоциональные строки — не существа (моб ударил, сказал, умер…)
+    for _, line in ipairs(mobs) do
+      if not Bot.is_action_line(line) then Bot.mobs[#Bot.mobs + 1] = line end
+    end
+    mobs = Bot.mobs
+    Bot.mobSourceUsed = source
+    Bot.itemsSeen = Bot.block.items or 0
   end
-  mobs = Bot.mobs
-  Bot.mobSourceUsed = source
-  Bot.itemsSeen = Bot.block.items or 0
   Bot.block.items = 0
   Bot.block.item_lines = {}
   Bot.block.has_color = false
@@ -592,7 +710,7 @@ function Bot.commit_packet()
   Bot.block.last_line = nil
   Bot.segment.lines = {}
   -- игроки/согрупники того же цвета, что мобы: отмечаем по списку «не бить»
-  if Bot.playerInRoom ~= true then
+  if not keep_mobs and Bot.playerInRoom ~= true then
     for _, line in ipairs(mobs) do
       if Bot.is_protected(line) then
         Bot.playerInRoom = true
@@ -601,9 +719,11 @@ function Bot.commit_packet()
     end
   end
   Bot.dbg("[room] блок закрыт: источник " .. source .. ", строк " .. tostring(#mobs) ..
-    (Bot.playerInRoom and ", в комнате игрок" or ""))
-  -- бой в комнате: наш таргет мог пропасть, а партнёры ещё дерутся
-  Bot.set_room_fight(block_fight)
+    (Bot.playerInRoom and ", в комнате игрок" or "") ..
+    (keep_mobs and ", темно (слепота) — цели не меняем" or ""))
+  -- бой в комнате: наш таргет мог пропасть, а партнёры ещё дерутся.
+  -- Пока слепы и темно — состояние боя не трогаем (комнату не видно).
+  if not keep_mobs then Bot.set_room_fight(block_fight) end
 end
 
 -- MSDP-переменные (HEALTH/MANA/MOVEMENT/...)
@@ -635,7 +755,8 @@ function Bot.on_battle_end()
   Bot.combat.since = 0
   -- Обновляем комнату после боя: Bot.send("look краткий") выставит Bot.lookPending,
   -- и маршрут не двинется, пока не придёт блок комнаты (или не истечёт lookWait).
-  if Bot.config.lookAfterBattle and Bot.running() then
+  -- Слепые: look вернёт «Здесь темно…», обновим комнату на прозрении.
+  if Bot.config.lookAfterBattle and Bot.running() and not Bot.blind then
     Bot.send("look краткий")
   end
 end
@@ -951,6 +1072,15 @@ function Bot.on_text_line(line)
     Bot.on_no_assist()
     return
   end
+  -- слепота: «Вы ослепли!» → ждём «Вы прозрели!» (look обгоняет снятие слепоты)
+  if Bot.blind_line(line) then
+    Bot.on_blind()
+    return
+  end
+  if Bot.sight_line(line) then
+    Bot.on_sight()
+    return
+  end
   -- «Вы замерли на месте, не в силах шевельнуться!» — это не отказ хода и не
   -- моб: BotWalk повторит движение, не расходуя лимит попыток
   if Bot.walk and Bot.walk.hold_line and Bot.walk.hold_line(line) then return end
@@ -1150,13 +1280,37 @@ local function chunk_load(src, name)
   return loader(src, name)
 end
 
+-- список зависимостей зоны: строка или массив, без пустых и дублей
+function Bot.zone_requires(data)
+  local raw = type(data) == "table" and data.requires or nil
+  if type(raw) == "string" then raw = { raw } end
+  local out, seen = {}, {}
+  if type(raw) == "table" then
+    for _, value in ipairs(raw) do
+      local name = Bot.trim(value)
+      if name ~= "" and not seen[name] then
+        seen[name] = true
+        out[#out + 1] = name
+      end
+    end
+  end
+  return out
+end
+
+function Bot.requires_desc(data)
+  local reqs = Bot.zone_requires(data)
+  if #reqs == 0 then return "" end
+  return table.concat(reqs, ", ")
+end
+
 function Bot.save_zone(name, data)
   Bot.ensure_dir(Bot.base_dir() .. "/zones")
   local f, err = io.open(Bot.zone_path(name), "wb")
   if not f then return false, tostring(err) end
   f:write("-- маршрут зоны " .. tostring(name) .. " (сгенерировано BotCore)\n")
   f:write("-- dir — ход, room — ожидаемый VNUM после хода, cmd — действие в комнате, wait — пауза (сек)\n")
-  f:write("-- entry — вход в зону: клетка перед зоной, направление и макс. сложность для «гг !обл созда»\n")
+  f:write("-- entry — вход в зону: клетка, направление (dir) или портал (via) и макс. сложность\n")
+  f:write("-- requires — зоны, которые нужно пройти, чтобы попасть на клетку входа\n")
   f:write("return {\n")
   if data.entry then
     local e = data.entry
@@ -1165,6 +1319,7 @@ function Bot.save_zone(name, data)
       parts[#parts + 1] = "vnum = " .. string.format("%q", tostring(e.vnum))
     end
     if e.dir then parts[#parts + 1] = "dir = " .. string.format("%q", tostring(e.dir)) end
+    if e.via then parts[#parts + 1] = "via = " .. string.format("%q", tostring(e.via)) end
     if e.maxdiff then
       local n = tonumber((tostring(e.maxdiff):gsub("^%+", "")))
       if n then
@@ -1180,6 +1335,12 @@ function Bot.save_zone(name, data)
     if #parts > 0 then
       f:write("  entry = { " .. table.concat(parts, ", ") .. " },\n")
     end
+  end
+  local requires = Bot.zone_requires(data)
+  if #requires > 0 then
+    local quoted = {}
+    for i, req in ipairs(requires) do quoted[i] = string.format("%q", tostring(req)) end
+    f:write("  requires = { " .. table.concat(quoted, ", ") .. " },\n")
   end
   f:write("  mode = " .. string.format("%q", data.mode == "list" and "list" or "all") .. ",\n")
   write_str_set(f, "kill", data.kill, "  ")
@@ -1228,6 +1389,7 @@ function Bot.read_zone(name)
   data.kill = type(data.kill) == "table" and data.kill or {}
   data.aggro = type(data.aggro) == "table" and data.aggro or {}
   data.noattack = type(data.noattack) == "table" and data.noattack or {}
+  data.requires = Bot.zone_requires(data)
   -- финальные шаги после маршрута (например, возврат в город и путь на склад).
   -- Комнату для них не проверяем: после «сл.воз» игрок может оказаться где угодно.
   if type(data.final_steps) == "table" then
@@ -1367,6 +1529,10 @@ function Bot.zones_list()
         i, name, #data.steps, data.mode == "list" and "список" or "все",
         Bot.count(data.kill), Bot.count(data.aggro)))
       Bot.echo("<gray>     вход: <reset>" .. Bot.entry_desc(data.entry) .. tail)
+      local reqs = Bot.requires_desc(data)
+      if reqs ~= "" then
+        Bot.echo("<gray>     зависит от: <reset>" .. reqs)
+      end
     end
   end
 end
@@ -1383,6 +1549,16 @@ Bot.record = Bot.record or {
   kill = {},        -- цели в записи (режим list)
   aggro = {},       -- агрессоры, выученные в записи
   noattack = {},    -- «не бить» по комнатам, набранное в записи
+  pending = {},     -- части маршрута до текущей (авто-разделение по зонам)
+  prevVnum = "",
+  area = "",
+  mainEntered = false,
+  adjacent = nil,
+  adjacentRoom = "",
+  history = {},
+  unresolved = 0,
+  transitions = 0,
+  requires = nil,
 }
 
 function Bot.record_start(name, mode)
@@ -1401,6 +1577,16 @@ function Bot.record_start(name, mode)
   Bot.record.kill = {}
   Bot.record.aggro = {}
   Bot.record.noattack = {}
+  Bot.record.pending = {}
+  Bot.record.prevVnum = Bot.vnum()
+  Bot.record.area = Bot.room.area or ""
+  Bot.record.mainEntered = false
+  Bot.record.adjacent = nil
+  Bot.record.adjacentRoom = ""
+  Bot.record.history = {}
+  Bot.record.unresolved = 0
+  Bot.record.transitions = 0
+  Bot.record.requires = nil
   -- клетка, на которой начинается запись = клетка прямо перед зоной
   Bot.record.entry = { vnum = Bot.vnum() }
   Bot.probe_reset()
@@ -1418,81 +1604,345 @@ function Bot.record_start(name, mode)
   if probe and probe ~= "" then Bot.send(probe) end
 end
 
+-- снимок текущей записи (части маршрута пишутся на диск только по «стоп»)
+function Bot.record_snapshot()
+  local R = Bot.record
+  return {
+    name = R.name,
+    steps = R.steps or {},
+    mode = R.mode or "all",
+    kill = R.kill or {},
+    aggro = R.aggro or {},
+    noattack = R.noattack or {},
+    entry = R.entry,
+    requires = R.requires or {},
+    drops = R.drops or 0,
+    transitions = R.transitions or 0,
+  }
+end
+
+-- имя файла новой зоны из её названия: «Преисподняя» → «преисподняя»
+function Bot.zone_name_from_title(title, num)
+  local s = Bot.fold(Bot.trim(title or ""))
+  s = s:gsub("[%.,;:!%?%(%)%[%]%{%}%\"']", "")
+  s = s:gsub("%s+", "_"):gsub("_+", "_"):gsub("^_+", ""):gsub("_+$", "")
+  if s == "" then s = "зона_" .. tostring(num or "?") end
+  local used = {}
+  if Bot.record and Bot.record.name then used[tostring(Bot.record.name)] = true end
+  for _, part in ipairs((Bot.record and Bot.record.pending) or {}) do
+    if part and part.name then used[tostring(part.name)] = true end
+  end
+  local base, n = s, 2
+  while used[s] do
+    s = base .. "_" .. tostring(n)
+    n = n + 1
+  end
+  return s
+end
+
+-- «не бить» делим по зонам: комнаты новой зоны уходят в новую запись
+function Bot.record_partition_noattack(src, new_num)
+  local old_keep, new_keep = {}, {}
+  for room, list in pairs(src or {}) do
+    local zone = Bot.vnum_zone(room)
+    if new_num and zone == new_num then
+      new_keep[room] = list
+    else
+      old_keep[room] = list
+    end
+  end
+  return old_keep, new_keep
+end
+
+function Bot.record_zone_changed(prev_vnum, prev_area, vnum, area)
+  if vnum == "" or vnum == prev_vnum then return false end
+  if prev_area ~= "" and area ~= "" then
+    return Bot.fold(prev_area) ~= Bot.fold(area)
+  end
+  local a, b = Bot.vnum_zone(prev_vnum), Bot.vnum_zone(vnum)
+  return a ~= nil and b ~= nil and a ~= b
+end
+
+function Bot.record_is_main(vnum, area, entry)
+  if type(entry) ~= "table" then return false end
+  local num = tonumber(entry.num)
+  if num and Bot.vnum_zone(vnum) == num then return true end
+  if entry.title and entry.title ~= "" and area ~= "" then
+    return Bot.fold(area) == Bot.fold(entry.title)
+  end
+  return false
+end
+
+-- подходящая смежная зона из последнего «обл и»
+function Bot.record_pick_adjacent(vnum, area, prev_vnum)
+  local list = type(Bot.record.adjacent) == "table" and Bot.record.adjacent or {}
+  if #list == 0 then return nil, "нет данных «обл и»" end
+  if Bot.record.adjacentRoom ~= "" and
+    tostring(prev_vnum) ~= tostring(Bot.record.adjacentRoom) then
+    return nil, "данные «обл и» из комнаты " .. tostring(Bot.record.adjacentRoom)
+  end
+  local want = Bot.fold(area or "")
+  local zone = Bot.vnum_zone(vnum)
+  for _, e in ipairs(list) do
+    if want ~= "" and Bot.fold(e.title or "") == want then return e end
+  end
+  for _, e in ipairs(list) do
+    if zone and tonumber(e.num) == zone then return e end
+  end
+  for _, e in ipairs(list) do
+    local title = Bot.fold(e.title or "")
+    if want ~= "" and title ~= "" and
+      (title:find(want, 1, true) or want:find(title, 1, true)) then
+      return e
+    end
+  end
+  if #list == 1 then return list[1] end
+  return nil, "смежных зон несколько, выбрать не удалось"
+end
+
+-- команда, которой игрок перешёл в другую зону (первый шаг новой записи)
+function Bot.record_transition_cmd(prev_vnum)
+  prev_vnum = tostring(prev_vnum or "")
+  local R = Bot.record
+  local function from_step(step)
+    if type(step) == "table" and step.cmd and
+      tostring(step.room or "") == prev_vnum then
+      return { cmd = step.cmd, step = step, room = prev_vnum }
+    end
+  end
+  local last_step = from_step(R.steps and R.steps[#R.steps])
+  local last_defer = from_step(R.deferred and R.deferred[#R.deferred])
+  local step = last_step or last_defer
+  local hist
+  local now = Bot.now()
+  for i = #(R.history or {}), 1, -1 do
+    local h = R.history[i]
+    if h.room == prev_vnum and (now - (tonumber(h.at) or now)) <= 10 then
+      hist = h
+      break
+    end
+  end
+  if hist and step then
+    -- если последним действием был тот же «войти» — не дублируем его
+    if Bot.fold(hist.cmd) == Bot.fold(step.cmd) then
+      return { cmd = step.cmd, step = step.step, room = prev_vnum }
+    end
+    return { cmd = hist.cmd, room = prev_vnum }
+  end
+  if hist then return { cmd = hist.cmd, room = prev_vnum } end
+  return step
+end
+
+-- разделить запись: текущая часть уходит в pending, начинается новая зона
+function Bot.record_split(pick, prev_vnum, vnum, area, first_item, cmd_step)
+  local R = Bot.record
+  local new_num = tonumber(pick.num) or Bot.vnum_zone(vnum)
+  local new_name = Bot.zone_name_from_title(pick.title, new_num)
+  local entry = {
+    vnum = tostring(prev_vnum),
+    num = pick.num,
+    title = pick.title,
+    maxdiff = pick.maxdiff,
+  }
+  if entry.maxdiff == nil then entry.maxdiff = 0 end
+  if pick.via then
+    entry.via, entry.via_text = pick.via, pick.via_text
+  elseif pick.dir then
+    entry.dir = pick.dir
+  elseif first_item and first_item.dir then
+    entry.dir = first_item.dir
+  elseif cmd_step and cmd_step.cmd then
+    local cmd = Bot.fold(cmd_step.cmd)
+    if cmd:find("войти", 1, true) or cmd:find("вход", 1, true) then
+      entry.via = "портал"
+    end
+  end
+  if not Bot.entry_word(entry) then
+    return false, "нет via/dir для создания области"
+  end
+  if not first_item and not cmd_step then
+    return false, "не нашёл команду перехода"
+  end
+
+  local snapshot = Bot.record_snapshot()
+  local old_noattack, new_noattack =
+    Bot.record_partition_noattack(R.noattack, new_num)
+  snapshot.noattack = old_noattack
+  R.pending = R.pending or {}
+  R.pending[#R.pending + 1] = snapshot
+
+  -- очередь (кроме первого хода) и отложенные действия относятся уже к новой зоне
+  local queue = R.queue or {}
+  if not first_item and queue[1] and queue[1].dir then first_item = queue[1] end
+  local rest_queue = {}
+  for i = 2, #queue do rest_queue[#rest_queue + 1] = queue[i] end
+  local deferred = R.deferred or {}
+
+  local first_step
+  if first_item then
+    first_item.deadline = nil
+    first_item.room = vnum
+    first_step = first_item
+  elseif cmd_step and cmd_step.step then
+    local step = cmd_step.step
+    for i = #(R.steps or {}), 1, -1 do
+      if R.steps[i] == step then table.remove(R.steps, i) end
+    end
+    for i = #deferred, 1, -1 do
+      if deferred[i] == step then table.remove(deferred, i) end
+    end
+    first_step = step
+  else
+    first_step = { cmd = cmd_step.cmd, room = tostring(prev_vnum) }
+  end
+
+  local old_name = R.name
+  R.name = new_name
+  R.steps = { first_step }
+  R.queue = rest_queue
+  R.deferred = deferred
+  R.drops = 0
+  R.kill = {}
+  R.aggro = {}
+  R.noattack = new_noattack
+  R.entry = entry
+  R.requires = old_name and old_name ~= "" and { old_name } or {}
+  R.prevVnum = vnum
+  R.area = area or ""
+  R.mainEntered = true
+  R.adjacent = nil
+  R.adjacentRoom = ""
+  R.history = {}
+  R.unresolved = 0
+  R.transitions = (R.transitions or 0) + 1
+  if #R.queue == 0 then Bot.record_flush() end
+
+  Bot.echo("<cyan>[запись]<reset> смена зоны: <yellow>[" ..
+    tostring(entry.num or "?") .. "] " .. tostring(entry.title or "?") ..
+    "<reset> — разделяю «" .. tostring(old_name) .. "» (" ..
+    tostring(#snapshot.steps) .. " шагов) → «" .. tostring(new_name) ..
+    "» (вход: " .. Bot.entry_desc(entry) .. ", зависит от " ..
+    tostring(old_name) .. ")")
+  return true
+end
+
 function Bot.record_stop()
   if not Bot.record.name then
     Bot.warn("Запись не ведётся")
     return
   end
   Bot.record_drain()
-  local name = Bot.record.name
-  local steps = Bot.record.steps
-  Bot.record.name = nil
-  Bot.state = "idle"
-  local data = { steps = steps, mode = Bot.record.mode or "all" }
-  -- списки целей/агрессоров/«не бить» не теряем при перезаписи маршрута
-  local old = Bot.load_zone(name)
-  data.kill, data.aggro, data.noattack = {}, {}, {}
-  if old then
-    -- ручные финальные действия не теряем при повторной записи маршрута
-    data.final_steps = old.final_steps
-    for k, v in pairs(old.kill or {}) do data.kill[k] = v end
-    for k, v in pairs(old.aggro or {}) do data.aggro[k] = v end
-    for room, list in pairs(old.noattack or {}) do
-      data.noattack[room] = {}
-      for k, v in pairs(list) do data.noattack[room][k] = v end
-    end
-  end
-  local added = { kill = 0, aggro = 0, noattack = 0 }
-  for k, v in pairs(Bot.record.kill or {}) do
-    if v and not data.kill[k] then data.kill[k] = true; added.kill = added.kill + 1 end
-  end
-  for k, v in pairs(Bot.record.aggro or {}) do
-    if v and not Bot.name_in(data.aggro, k) and not Bot.name_in(data.kill, k) then
-      data.aggro[k] = true; added.aggro = added.aggro + 1
-    end
-  end
-  for room, list in pairs(Bot.record.noattack or {}) do
-    data.noattack[room] = data.noattack[room] or {}
-    for k, v in pairs(list) do
-      if v and not data.noattack[room][k] then
-        data.noattack[room][k] = true; added.noattack = added.noattack + 1
+  local all = {}
+  for _, part in ipairs(Bot.record.pending or {}) do all[#all + 1] = part end
+  all[#all + 1] = Bot.record_snapshot()
+  local last_i = #all
+  local saved = {}
+  for idx, snap in ipairs(all) do
+    local name = snap.name
+    if name and name ~= "" then
+      local data = { steps = snap.steps or {}, mode = snap.mode or "all" }
+      local old = Bot.load_zone(name)
+      data.kill, data.aggro, data.noattack = {}, {}, {}
+      if old then
+        for k, v in pairs(old.kill or {}) do data.kill[k] = v end
+        for k, v in pairs(old.aggro or {}) do data.aggro[k] = v end
+        for room, list in pairs(old.noattack or {}) do
+          data.noattack[room] = {}
+          for k, v in pairs(list) do data.noattack[room][k] = v end
+        end
+      end
+      local added = { kill = 0, aggro = 0, noattack = 0 }
+      for k, v in pairs(snap.kill or {}) do
+        if v and not data.kill[k] then data.kill[k] = true; added.kill = added.kill + 1 end
+      end
+      for k, v in pairs(snap.aggro or {}) do
+        if v and not Bot.name_in(data.aggro, k) and not Bot.name_in(data.kill, k) then
+          data.aggro[k] = true; added.aggro = added.aggro + 1
+        end
+      end
+      for room, list in pairs(snap.noattack or {}) do
+        data.noattack[room] = data.noattack[room] or {}
+        for k, v in pairs(list) do
+          if v and not data.noattack[room][k] then
+            data.noattack[room][k] = true; added.noattack = added.noattack + 1
+          end
+        end
+      end
+      local entry = snap.entry
+      if idx == last_i and entry and
+        (not Bot.entry_word(entry) or entry.maxdiff == nil) and Bot.zoneHint then
+        if not Bot.entry_word(entry) then entry.dir = Bot.zoneHint.dir end
+        entry.title = entry.title or Bot.zoneHint.title
+      end
+      if entry and not (Bot.entry_word(entry) and entry.maxdiff ~= nil) then
+        Bot.warn("<orange>Вход «" .. tostring(name) ..
+          "» распознан не полностью (нет направления/портала/сложности): " ..
+          "«гг !обл созда» при запуске отправлен не будет.")
+      end
+      if entry then data.entry = entry end
+      -- зависимости: сохраняем старые и добавляем новые (авто-разделение)
+      local reqs, seen = {}, {}
+      local function add_req(req)
+        req = Bot.trim(req)
+        if req ~= "" and not seen[req] then
+          seen[req] = true
+          reqs[#reqs + 1] = req
+        end
+      end
+      for _, req in ipairs(Bot.zone_requires(old)) do add_req(req) end
+      for _, req in ipairs(Bot.zone_requires(snap)) do add_req(req) end
+      data.requires = reqs
+      -- финальные действия остаются только у последней зоны
+      if idx == last_i and old then data.final_steps = old.final_steps end
+      if data.mode == "list" and Bot.count(data.kill) == 0 and
+        Bot.count(data.aggro) == 0 then
+        Bot.warn("<orange>Зона «" .. tostring(name) ..
+          "» в режиме «список», но цели пусты: бот не будет драться. " ..
+          "Пометьте мобов командой <yellow>.бот бить<orange> при проходе.")
+      end
+      local ok, err = Bot.save_zone(name, data)
+      if ok then
+        Bot.zones[name] = data
+        Bot.invalidate_rules(name)
+        saved[#saved + 1] = {
+          name = name, steps = #data.steps, entry = entry,
+          requires = table.concat(reqs, ", "),
+        }
+      else
+        Bot.warn("Не смог сохранить маршрут «" .. tostring(name) .. "»: " .. tostring(err))
       end
     end
   end
-  local entry = Bot.record.entry
-  if entry and (not entry.dir or not entry.maxdiff) and Bot.zoneHint then
-    -- резерв: направление и название из строки «[Зона, на юг: …]»
-    entry.dir = entry.dir or Bot.zoneHint.dir
-    entry.title = entry.title or Bot.zoneHint.title
+  Bot.record.name = nil
+  Bot.state = "idle"
+  for _, one in ipairs(saved) do
+    Bot.echo("<green>Запись зоны <cyan>" .. one.name ..
+      "<green> сохранена: <yellow>" .. tostring(one.steps) .. "<green> шагов" ..
+      (one.requires ~= "" and ("<gray>, зависит от <reset>" .. one.requires) or ""))
+    Bot.echo("<gray>  вход: " .. Bot.entry_desc(one.entry) ..
+      "\n<gray>  файл: " .. Bot.zone_path(one.name))
   end
-  if entry and not (entry.dir and entry.maxdiff) then
-    Bot.warn("<orange>Вход в зону распознан не полностью (нет направления/сложности): " ..
-      "«гг !обл созда» при запуске отправлен не будет.")
-    Bot.warn("<gray>Поправить можно до «стоп»: <yellow>.бот запись вход + <направление> <сложность>")
+  if Bot.record.drops and Bot.record.drops > 0 then
+    Bot.echo("<gray>потеряно ходов: <yellow>" .. tostring(Bot.record.drops))
   end
-  if entry then data.entry = entry end
+  if (Bot.record.unresolved or 0) > 0 then
+    Bot.warn("<orange>Смен зоны без авто-разделения: " .. tostring(Bot.record.unresolved) ..
+      ". Наберите «обл и» в комнате перехода и перезапишите участок.")
+  end
+  Bot.record.steps = {}
+  Bot.record.queue = {}
+  Bot.record.deferred = {}
+  Bot.record.pending = {}
   Bot.record.entry = nil
-  if data.mode == "list" and Bot.count(data.kill) == 0 and Bot.count(data.aggro) == 0 then
-    Bot.warn("<orange>Зона в режиме «список», но цели пусты: бот не будет драться. " ..
-      "Пометьте мобов командой <yellow>.бот бить<orange> при проходе.")
-  end
-  local ok, err = Bot.save_zone(name, data)
-  if ok then
-    Bot.zones[name] = data
-    Bot.invalidate_rules(name)
-    Bot.echo("<green>Запись зоны <cyan>" .. name .. "<green> сохранена: <yellow>" ..
-      tostring(#steps) .. "<green> шагов, потеряно ходов: <yellow>" ..
-      tostring(Bot.record.drops) .. "\n<gray>режим: <reset>" ..
-      (data.mode == "list" and "список" or "все") ..
-      "<gray>, целей " .. tostring(Bot.count(data.kill)) ..
-      " (+" .. tostring(added.kill) .. "), агрессоров " ..
-      tostring(Bot.count(data.aggro)) .. " (+" .. tostring(added.aggro) .. "), не бью " ..
-      tostring(Bot.count(data.noattack)) .. " (+" .. tostring(added.noattack) .. ")" ..
-      "\n<gray>вход: " .. Bot.entry_desc(entry) ..
-      "\n<gray>файл: " .. Bot.zone_path(name))
-  else
-    Bot.warn("Не смог сохранить маршрут: " .. tostring(err))
-  end
+  Bot.record.requires = nil
+  Bot.record.prevVnum = ""
+  Bot.record.area = ""
+  Bot.record.mainEntered = false
+  Bot.record.adjacent = nil
+  Bot.record.adjacentRoom = ""
+  Bot.record.history = {}
+  Bot.record.unresolved = 0
+  Bot.record.transitions = 0
 end
 
 function Bot.record_reset()
@@ -1503,6 +1953,16 @@ function Bot.record_reset()
   Bot.record.entry = nil
   Bot.record.mode = "all"
   Bot.record.kill, Bot.record.aggro, Bot.record.noattack = {}, {}, {}
+  Bot.record.pending = {}
+  Bot.record.prevVnum = ""
+  Bot.record.area = ""
+  Bot.record.mainEntered = false
+  Bot.record.adjacent = nil
+  Bot.record.adjacentRoom = ""
+  Bot.record.history = {}
+  Bot.record.unresolved = 0
+  Bot.record.transitions = 0
+  Bot.record.requires = nil
   Bot.probe_reset()
   Bot.zoneHint = nil
   if Bot.state == "record" then Bot.state = "idle" end
@@ -1536,6 +1996,118 @@ function Bot.probe_reset()
   Bot.probe = { open = false, list = {} }
 end
 
+-- номер зоны по VNUM комнаты: 113149 -> 113, 472001 -> 472
+function Bot.vnum_zone(vnum)
+  local n = tonumber(tostring(vnum or ""):match("^(%d+)"))
+  if not n or n < 1000 then return nil end
+  return math.floor(n / 1000)
+end
+
+-- слово для «гг !обл созда»: портал (via) или направление (dir)
+function Bot.entry_word(e)
+  if type(e) ~= "table" then return nil end
+  local word = e.via
+  if word == nil or tostring(word) == "" then word = e.dir end
+  if word == nil or tostring(word) == "" then return nil end
+  return tostring(word)
+end
+
+-- сложность в «гг !обл созда»: +3; 0 — обычная сложность (аргумент не шлём)
+function Bot.diff_arg(maxdiff)
+  if maxdiff == nil then return "" end
+  local s = tostring(maxdiff)
+  if s == "" or tonumber(s) == 0 then return "" end
+  local sign = s:sub(1, 1)
+  if sign ~= "+" and sign ~= "-" then s = "+" .. s end
+  return s
+end
+
+function Bot.entry_command(e, maxdiff)
+  local word = Bot.entry_word(e)
+  if not word then return nil end
+  local cmd = "гг !обл созда " .. word
+  local diff = Bot.diff_arg(maxdiff)
+  if diff ~= "" then cmd = cmd .. " " .. diff end
+  return cmd
+end
+
+-- зависимости зоны: проверяем, что файлы существуют, и не зависим от себя
+function Bot.zone_dependency_list(name, data)
+  local reqs = Bot.zone_requires(data)
+  local out = {}
+  for _, req in ipairs(reqs) do
+    if req == name then
+      return nil, "зона «" .. tostring(name) .. "» зависит от самой себя"
+    end
+    local dep, err = Bot.read_zone(req)
+    if not dep then
+      return nil, "нет файла зависимости «" .. tostring(req) .. "» (" ..
+        tostring(err) .. ")"
+    end
+    out[#out + 1] = req
+  end
+  return out
+end
+
+-- true — уже на клетке входа, зависимости не нужны
+function Bot.at_zone_entry(data)
+  local entry = type(data) == "table" and data.entry or nil
+  local vnum = entry and entry.vnum and tostring(entry.vnum) or ""
+  return vnum ~= "" and Bot.vnum() == vnum
+end
+
+function Bot.requirements_missing(name, data)
+  local entry = type(data) == "table" and data.entry or nil
+  local vnum = entry and entry.vnum and tostring(entry.vnum) or ""
+  -- уже на входе: зависимость выполнена, файлы зависимостей можно не проверять
+  if Bot.at_zone_entry(data) then return {} end
+  local deps, err = Bot.zone_dependency_list(name, data)
+  if not deps then return nil, err end
+  if #deps == 0 then return {} end
+  if vnum == "" then
+    Bot.warn("<gray>У зоны «" .. tostring(name) ..
+      "» нет entry.vnum — зависимости не проверить, иду как есть")
+    return {}
+  end
+  return deps
+end
+
+-- развернуть зависимости для круга: [кладба, преисподняя]
+function Bot.expand_requirements(zones)
+  local out, seen = {}, {}
+  local function add(zone, stack, top)
+    zone = Bot.trim(zone)
+    if zone == "" or seen[zone] then return true end
+    if stack[zone] then return false, "цикл зависимостей: " .. zone end
+    local data, err = Bot.read_zone(zone)
+    if not data then
+      -- верхнеуровневую зону без файла оставляем как есть: круг сам сообщит
+      if top then
+        seen[zone] = true
+        out[#out + 1] = zone
+        return true
+      end
+      return false, "нет файла зависимости «" .. zone .. "» (" .. tostring(err) .. ")"
+    end
+    stack[zone] = true
+    for _, req in ipairs(Bot.zone_requires(data)) do
+      local ok, dep_err = add(req, stack, false)
+      if not ok then return false, dep_err end
+    end
+    stack[zone] = nil
+    if not seen[zone] then
+      seen[zone] = true
+      out[#out + 1] = zone
+    end
+    return true
+  end
+  for _, zone in ipairs(zones) do
+    local ok, err = add(zone, {}, true)
+    if not ok then return nil, err end
+  end
+  return out
+end
+
 -- одна запись входа: «[472] Королевский фрегат, юг, макс. сложность 1, клетка 100051»
 function Bot.entry_desc(e)
   if not e then return "не зафиксирован" end
@@ -1543,10 +2115,29 @@ function Bot.entry_desc(e)
   if e.num or e.title then
     parts[#parts + 1] = "[" .. tostring(e.num or "?") .. "] " .. tostring(e.title or "?")
   end
-  if e.dir then parts[#parts + 1] = "направление " .. tostring(e.dir) end
-  if e.maxdiff then parts[#parts + 1] = "макс. сложность " .. tostring(e.maxdiff) end
+  if e.via then
+    parts[#parts + 1] = "через " .. tostring(e.via_text or e.via)
+  elseif e.dir then
+    parts[#parts + 1] = "направление " .. tostring(e.dir)
+  end
+  if e.maxdiff ~= nil then
+    local n = tonumber((tostring(e.maxdiff):gsub("^%+", "")))
+    if n == 0 then
+      parts[#parts + 1] = "обычная сложность"
+    else
+      parts[#parts + 1] = "макс. сложность " .. tostring(e.maxdiff)
+    end
+  end
   if e.vnum and tostring(e.vnum) ~= "" then parts[#parts + 1] = "клетка " .. tostring(e.vnum) end
   return table.concat(parts, ", ")
+end
+
+-- «огненный портал» → «портал» (команда «гг !обл созда портал»)
+function Bot.entry_via_from_phrase(phrase)
+  local s = Bot.fold(Bot.trim(phrase or ""))
+  if s:find("портал", 1, true) then return "портал" end
+  local last = s:match("(%S+)$")
+  return last or s
 end
 
 -- разбор строки ответа «обл и»; true — строка наша (в блок комнаты её не пускаем)
@@ -1564,6 +2155,18 @@ function Bot.zone_probe_line(line)
       dir = Bot.dir_form(dir_word),
       num = tonumber(num),
       title = Bot.trim(title),
+    }
+    return true
+  end
+
+  -- смежная зона через портал/дверь: «Через огненный портал: [134] Преисподняя»
+  local via_text, via_num, via_title = line:match("^%s*Через%s+(.-):%s*%[(%d+)%]%s*(.+)$")
+  if via_text then
+    Bot.probe.list[#Bot.probe.list + 1] = {
+      via = Bot.entry_via_from_phrase(via_text),
+      via_text = Bot.trim(via_text),
+      num = tonumber(via_num),
+      title = Bot.trim(via_title),
     }
     return true
   end
@@ -1587,30 +2190,64 @@ function Bot.probe_apply()
   if #list == 0 then return end
   if not (Bot.record and Bot.record.name) then return end
 
+  -- список смежных зон нужен и на границе: по нему потом создаётся область
+  Bot.record.adjacent = list
+  Bot.record.adjacentRoom = Bot.vnum()
+
+  local entry = Bot.record.entry or {}
+  local steps = Bot.record.steps or {}
+  local at_start = #steps == 0 or
+    (entry.vnum and tostring(entry.vnum) ~= "" and
+      Bot.vnum() == tostring(entry.vnum))
+  if not at_start or (Bot.entry_word(entry) and entry.maxdiff ~= nil) then
+    -- основной вход уже известен или это ответ на границе: только запоминаем смежные
+    local names = {}
+    for _, e in ipairs(list) do
+      local how = e.via and ("через " .. tostring(e.via_text or e.via))
+        or ("на " .. tostring(e.dir))
+      names[#names + 1] = how .. " — " .. tostring(e.title)
+    end
+    Bot.echo("<gray>[запись] смежные зоны: <reset>" .. table.concat(names, "; "))
+    return
+  end
+
   local pick
-  local want = tostring(Bot.record.name or ""):lower()
+  local want = Bot.fold(Bot.record.name or "")
   if want ~= "" then
     for _, e in ipairs(list) do
-      if tostring(e.title or ""):lower():find(want, 1, true) then pick = e break end
+      local title = Bot.fold(e.title or "")
+      if title:find(want, 1, true) or want:find(title, 1, true) then pick = e break end
     end
   end
   if not pick then
     pick = list[1]
     if #list > 1 then
       local names = {}
-      for _, e in ipairs(list) do names[#names + 1] = tostring(e.dir) .. " — " .. tostring(e.title) end
+      for _, e in ipairs(list) do
+        names[#names + 1] = (e.via and tostring(e.via_text or e.via) or tostring(e.dir)) ..
+          " — " .. tostring(e.title)
+      end
       Bot.warn("<orange>Смежных зон несколько, беру первую: " ..
         tostring(pick.title) .. " <gray>(" .. table.concat(names, "; ") .. ")")
     end
   end
 
-  local entry = Bot.record.entry or {}
   entry.vnum = entry.vnum or Bot.vnum()
-  entry.dir = pick.dir
+  if pick.via then
+    entry.via, entry.via_text, entry.dir = pick.via, pick.via_text, nil
+  else
+    entry.via, entry.via_text, entry.dir = nil, nil, pick.dir
+  end
   entry.maxdiff = pick.maxdiff
   entry.num = pick.num
   entry.title = pick.title
   Bot.record.entry = entry
+  if entry.title and Bot.room.area and
+    Bot.fold(Bot.room.area) == Bot.fold(entry.title) then
+    Bot.record.mainEntered = true
+  elseif entry.num and Bot.vnum_zone(Bot.vnum()) == tonumber(entry.num) then
+    Bot.record.mainEntered = true
+  end
   Bot.echo("<gray>[запись] вход в зону: <yellow>" .. Bot.entry_desc(entry))
 end
 
@@ -1888,19 +2525,74 @@ function Bot.record_trigger(text)
     (now_room and ("в комнате " .. tostring(Bot.vnum())) or "(после подтверждения хода)"))
 end
 
--- подтверждение хода по MSDP (событие msdp.ROOM): строго FIFO
+-- подтверждение хода по MSDP (событие msdp.ROOM): строго FIFO + авто-разделение
 function Bot.record.on_room(vnum)
   if Bot.state ~= "record" then return end
-  local queue = Bot.record.queue
-  if #queue == 0 or vnum == "" then return end
-  local item = table.remove(queue, 1)
-  item.deadline = nil
-  item.room = vnum
-  Bot.record.steps[#Bot.record.steps + 1] = item
-  Bot.dbg("[record] " .. tostring(item.dir) .. " -> " .. tostring(vnum) ..
-    " (шагов: " .. tostring(#Bot.record.steps) ..
-    ", в очереди: " .. tostring(#queue) .. ")")
-  if #queue == 0 then Bot.record_flush() end
+  vnum = tostring(vnum or "")
+  if vnum == "" then return end
+  local R = Bot.record
+  local prev = tostring(R.prevVnum or "")
+  local prev_area = R.area or ""
+  local area = Bot.room.area or ""
+  local changed = Bot.record_zone_changed(prev, prev_area, vnum, area)
+  local dest_main = changed and Bot.record_is_main(vnum, area, R.entry)
+
+  -- первый вход в основную зону: не разделяем
+  if changed and not R.mainEntered and dest_main then
+    R.mainEntered = true
+    R.adjacent = nil
+    R.adjacentRoom = ""
+  elseif changed and R.mainEntered and not dest_main then
+    -- следующая зона: пробуем отделить её в свой файл
+    local pick, pick_err = Bot.record_pick_adjacent(vnum, area, prev)
+    if pick then
+      local queue = R.queue or {}
+      local first_item = queue[1]
+      local cmd_step = nil
+      if not first_item then cmd_step = Bot.record_transition_cmd(prev) end
+      local ok, split_err = Bot.record_split(pick, prev, vnum, area, first_item, cmd_step)
+      if ok then
+        if Bot.panelUpdate then Bot.panelUpdate() end
+        return
+      end
+      R.unresolved = (R.unresolved or 0) + 1
+      Bot.warn("<orange>Смена зоны «" .. tostring(area) .. "»: " ..
+        tostring(split_err) .. " — не разделяю")
+    else
+      R.unresolved = (R.unresolved or 0) + 1
+      Bot.warn("<orange>Смена зоны «" .. tostring(area) .. "»: " ..
+        tostring(pick_err) .. " — не разделяю, область создаваться не будет")
+    end
+  end
+
+  local queue = R.queue or {}
+  R.queue = queue
+  if #queue > 0 then
+    local item = table.remove(queue, 1)
+    item.deadline = nil
+    item.room = vnum
+    R.steps = R.steps or {}
+    R.steps[#R.steps + 1] = item
+    Bot.dbg("[record] " .. tostring(item.dir) .. " -> " .. tostring(vnum) ..
+      " (шагов: " .. tostring(#R.steps) ..
+      ", в очереди: " .. tostring(#queue) .. ")")
+    if #queue == 0 then Bot.record_flush() end
+  elseif changed and vnum ~= prev then
+    -- не-направленный переход («войти»): команда должна стать шагом
+    local cmd_step = Bot.record_transition_cmd(prev)
+    if cmd_step then
+      if not cmd_step.step then
+        R.steps = R.steps or {}
+        R.steps[#R.steps + 1] = { cmd = cmd_step.cmd, room = prev }
+      end
+    else
+      R.unresolved = (R.unresolved or 0) + 1
+      Bot.warn("<orange>Смена зоны «" .. tostring(area) .. "»: не нашёл команду перехода")
+    end
+  end
+
+  R.prevVnum = vnum
+  R.area = area
   if Bot.panelUpdate then Bot.panelUpdate() end
 end
 
@@ -1962,12 +2654,40 @@ function Bot.record_retry(kind, door)
   return true
 end
 
+-- служебные команды не могут быть «переходом в другую зону»
+Bot.record_noise_cmds = {
+  "look", "осмотр", "botkill", "kill", "бой", "встат", "встать", "пом",
+  "отдых", "сесть", "спать", "пить", "есть", "перевяз",
+}
+
+function Bot.record_is_noise(cmd)
+  local s = Bot.fold(Bot.trim(cmd))
+  if s == "" then return true end
+  if s:sub(1, 1) == "." then return true end
+  if s:find("^гг%s+!?обл") or s:find("^обл") then return true end
+  if s:sub(1, 1) == "\"" or s:sub(1, 1) == "'" then return true end
+  for _, word in ipairs(Bot.record_noise_cmds) do
+    if s == word or s:sub(1, #word + 1) == word .. " " then return true end
+  end
+  return false
+end
+
 -- перехват реально ушедших команд (событие sysDataSendRequest)
 function Bot.record_on_send(cmd)
   Bot.lastSent = tostring(cmd or "")
   if Bot.state ~= "record" then return end
-  local dir = Bot.dir_of(Bot.trim(cmd))
-  if not dir then return end
+  local text = Bot.trim(cmd)
+  local dir = Bot.dir_of(text)
+  if not dir then
+    -- не-направленные команды нужны для перехода «войти» на границе зоны
+    if not Bot.record_is_noise(text) then
+      local R = Bot.record
+      R.history = R.history or {}
+      R.history[#R.history + 1] = { cmd = text, room = Bot.vnum(), at = Bot.now() }
+      if #R.history > 20 then table.remove(R.history, 1) end
+    end
+    return
+  end
   local last = Bot.record.queue[#Bot.record.queue]
   if last and last.retry and last.dir == dir then
     Bot.dbg("[record] повтор хода после двери — второй записи не нужно")
@@ -1981,6 +2701,8 @@ end
 Bot.queue = Bot.queue or {}         -- очередь зон после текущей
 Bot.stats = Bot.stats or nil        -- статистика текущего прогона
 Bot.entry = Bot.entry or nil        -- вход в текущую зону: { vnum, dir, maxdiff, num, title }
+Bot.requiresTried = Bot.requiresTried or {}  -- защита от повторной зависимости
+Bot.depPending = Bot.depPending or false     -- в очереди цепочка зависимостей
 Bot.resume = Bot.resume or nil      -- точка остановки: { zone, entry, i } для .бот продолжить
 Bot.entryTarget = Bot.entryTarget or nil
 Bot.loop = Bot.loop or { list = {}, idx = 0, deleteAt = {} }
@@ -2012,6 +2734,8 @@ function Bot.start(names)
   end
   Bot.queue = Bot.copy_list(names)
   Bot.resume = nil
+  Bot.requiresTried = {}
+  Bot.depPending = false
   Bot.begin_zone(table.remove(Bot.queue, 1))
 end
 
@@ -2026,6 +2750,37 @@ function Bot.begin_zone(name)
     Bot.warn("Маршрут зоны «" .. tostring(name) .. "» пуст")
     return Bot.next_zone()
   end
+
+  -- зависимости: без кладбы до портала преисподней не добраться
+  local missing, dep_err = Bot.requirements_missing(name, data)
+  if dep_err then
+    return Bot.fail(dep_err)
+  end
+  if missing and #missing > 0 then
+    if Bot.requiresTried[name] then
+      local e = data.entry
+      return Bot.fail("после зависимостей «" .. table.concat(missing, ", ") ..
+        "» мы не на входе «" .. tostring(name) .. "» (ждали " ..
+        tostring(e and e.vnum or "?") .. ", сейчас " .. tostring(Bot.vnum()) ..
+        "); проверьте, что маршрут зависимости заканчивается на этой клетке")
+    end
+    Bot.requiresTried[name] = true
+    -- убрать возможные дубли зависимостей из очереди
+    local drop = {}
+    for _, req in ipairs(missing) do drop[req] = true end
+    local kept = {}
+    for _, zone in ipairs(Bot.queue) do
+      if not drop[zone] then kept[#kept + 1] = zone end
+    end
+    Bot.queue = kept
+    table.insert(Bot.queue, 1, name)
+    for i = #missing, 1, -1 do table.insert(Bot.queue, 1, missing[i]) end
+    Bot.depPending = true
+    Bot.echo("<gray>Для «" .. tostring(name) .. "» сначала проходим: <cyan>" ..
+      table.concat(missing, ", "))
+    return Bot.next_zone()
+  end
+  Bot.requiresTried[name] = nil
 
   -- данные «обл» до старта зоны больше не актуальны: после прохода спросим заново
   Bot.instancesAt = 0
@@ -2078,16 +2833,6 @@ function Bot.begin_zone(name)
   Bot.entry_begin()
 end
 
--- сложность в «гг !обл созда»: +3; 0 — обычная сложность (аргумент не шлём)
-function Bot.diff_arg(maxdiff)
-  if maxdiff == nil then return "" end
-  local s = tostring(maxdiff)
-  if s == "" or tonumber(s) == 0 then return "" end
-  local sign = s:sub(1, 1)
-  if sign ~= "+" and sign ~= "-" then s = "+" .. s end
-  return s
-end
-
 -- «Для создания области зоны 'X' сложности +2 вы должны 10 раз выполнить
 -- задание в области сложности +1.» → 2, 10 (сложность и сколько заданий надо)
 function Bot.parse_zone_diff_refused(line)
@@ -2104,7 +2849,7 @@ end
 function Bot.on_zone_diff_refused(refused, times)
   if Bot.state ~= "entry" then return end
   local e = Bot.entry
-  if not e or not e.dir then return end
+  if not e or not Bot.entry_word(e) then return end
   local min = tonumber(Bot.config.entryMinDiff) or 0
   local current = tonumber(refused) or tonumber(Bot.entryTryDiff) or
     tonumber(e.maxdiff) or min
@@ -2131,9 +2876,8 @@ function Bot.on_zone_diff_refused(refused, times)
     " недоступна" ..
     (times and (" (нужно " .. tostring(times) .. " раз выполнить задание)") or "") ..
     " — пробую " .. next_label)
-  local cmd = "гг !обл созда " .. tostring(e.dir)
-  if nextd > 0 then cmd = cmd .. " " .. Bot.diff_arg(nextd) end
-  Bot.send(cmd)
+  local cmd = Bot.entry_command(e, nextd)
+  if cmd then Bot.send(cmd) end
 end
 
 -- фаза «вход»: создаём экземпляр зоны и ждём подтверждения
@@ -2141,16 +2885,14 @@ function Bot.entry_begin()
   local e = Bot.entry
   Bot.entryTarget = nil
   Bot.deadline = 0
-  if e and e.dir and e.maxdiff and not Bot.entryDone then
+  if e and Bot.entry_word(e) and e.maxdiff ~= nil and not Bot.entryDone then
     Bot.entryDone = true
     Bot.state = "entry"
     Bot.entryDeadline = Bot.now() + (Bot.config.entryWait or 5)
     Bot.entryTryDiff = tonumber(e.maxdiff) or 1
     Bot.entryTried = { [Bot.entryTryDiff] = true }
-    local diff = Bot.diff_arg(Bot.entryTryDiff)
-    local cmd = "гг !обл созда " .. tostring(e.dir)
-    if diff ~= "" then cmd = cmd .. " " .. diff end
-    Bot.send(cmd)
+    local cmd = Bot.entry_command(e, Bot.entryTryDiff)
+    if cmd then Bot.send(cmd) end
     Bot.echo("<green>Создаю экземпляр зоны: <reset>" .. cmd ..
       " <gray>([" .. tostring(e.num or "?") .. "] " .. tostring(e.title or "?") .. ")")
     if Bot.panelUpdate then Bot.panelUpdate() end
@@ -2163,6 +2905,13 @@ function Bot.walk_begin()
   Bot.entryTarget = nil
   Bot.entryDeadline = 0
   Bot.state = "walk"
+  -- стартуем слепыми: отсчёт ожидания заново, иначе blindTimeout сработает сразу
+  if Bot.blind then
+    Bot.blindAt = Bot.now()
+    Bot.blindCureAt = 0
+    Bot.blindWarned = nil
+    Bot.warn("<orange>Ослеп: маршрут ждёт, пока не прозрею")
+  end
   if Bot.walk and Bot.walk.begin then
     Bot.walk.begin()
   else
@@ -2175,6 +2924,7 @@ end
 function Bot.next_zone()
   local zone = table.remove(Bot.queue, 1)
   if zone then return Bot.begin_zone(zone) end
+  Bot.depPending = false
   return nil
 end
 
@@ -2320,6 +3070,13 @@ function Bot.finish_zone(reason)
   Bot.i = 0
   Bot.resume = nil
   Bot.final_i = nil
+
+  -- цепочка зависимостей (кладба → преисподняя) важнее круга:
+  -- иначе после кладбы круг может перебить очередь и не запустить преисподнюю
+  if Bot.depPending and #Bot.queue > 0 then
+    if Bot.next_zone() then return end
+  end
+  if #Bot.queue == 0 then Bot.depPending = false end
 
   -- объединённый круг сам решает, кого запускать (пропускает кулдауны)
   if Bot.circle_step() then return end
@@ -2490,9 +3247,9 @@ function Bot.circle_step()
       local last = (L.deleteAt and L.deleteAt[zone]) or 0
       if Bot.now() - last >= (Bot.config.circleDeleteCooldown or 600) then
         local data = Bot.zone_data(zone)
-        local dir = data and data.entry and data.entry.dir
-        if dir then
-          local cmd = "обл удалить " .. tostring(dir)
+        local word = data and Bot.entry_word(data.entry)
+        if word then
+          local cmd = "обл удалить " .. tostring(word)
           Bot.warn("<orange>Экземпляр «" .. tostring(zone) ..
             "» висит (удалите вручную) — выполняю " .. cmd)
           if not Bot.send(cmd) then
@@ -2501,7 +3258,7 @@ function Bot.circle_step()
           end
           L.deleteAt = L.deleteAt or {}
           L.deleteAt[zone] = Bot.now()
-          Bot.circleDelete = { zone = zone, dir = dir,
+          Bot.circleDelete = { zone = zone, word = word,
             at = Bot.now() + (Bot.config.circleDeleteWait or 2) }
           Bot.later(Bot.config.circleDeleteWait or 2, "круг удаление", function()
             if Bot.circleDelete and Bot.circleDelete.zone == zone then
@@ -2514,7 +3271,7 @@ function Bot.circle_step()
           return false
         end
         Bot.warn("<orange>«" .. tostring(zone) ..
-          "»: нет entry.dir — не могу удалить экземпляр, пропускаю")
+          "»: нет entry.dir/via — не могу удалить экземпляр, пропускаю")
       end
     end
   end
@@ -2571,9 +3328,9 @@ function Bot.help()
   Bot.echo("<gray>  .бот продолжить                <reset>- продолжить с сохранённого шага")
   Bot.echo("<gray>  .бот пауза 0|1                <reset>- снять/поставить паузу")
   Bot.echo("<gray>  .бот запись старт «зона» [список] <reset>- запись; «список» — бить только цели")
-  Bot.echo("<gray>  .бот запись стоп              <reset>- сохранить маршрут в файл")
+  Bot.echo("<gray>  .бот запись стоп              <reset>- сохранить маршрут(ы) в файл")
   Bot.echo("<gray>  .бот запись сброс             <reset>- выбросить запись")
-  Bot.echo("<gray>  .бот запись вход [+ «напр» «слож»] <reset>- вход: клетка/направление/сложность")
+  Bot.echo("<gray>  .бот запись вход [+ «напр|портал» «слож»] <reset>- вход: клетка/направление/портал/сложность")
   Bot.echo("<gray>  .бот круг «зона1» ...        <reset>- задать список и ходить, пропуская кулдауны")
   Bot.echo("<gray>  .бот круг + «зона» ...       <reset>- добавить зону в круг")
   Bot.echo("<gray>  .бот круг - «зона» ...       <reset>- убрать зону из круга")
@@ -3384,6 +4141,10 @@ function Bot.info(zone)
       "<gray> шаг <reset>" .. tostring(Bot.resume.i))
   end
   if Bot.battle then Bot.echo("<red>  бой: " .. tostring(Bot.target)) end
+  if Bot.blind then
+    Bot.echo("<orange>  ослеп: жду «Вы прозрели!» (" ..
+      Bot.secs_desc(Bot.now() - (Bot.blindAt or Bot.now())) .. ")")
+  end
   if Bot.state == "walk" and Bot.room_fight_wait() then
     local left = (Bot.roomFightUntil and Bot.roomFightUntil > 0) and
       Bot.secs_desc(Bot.roomFightUntil - Bot.now()) or "?"
@@ -3402,6 +4163,10 @@ function Bot.info(zone)
         ", агрессоров " .. tostring(Bot.count(data.aggro)))
       local entry = data.entry or (data.transit and { vnum = data.transit.vnum })
       Bot.echo("<gray>    вход: <reset>" .. Bot.entry_desc(entry))
+      local reqs = Bot.requires_desc(data)
+      if reqs ~= "" then
+        Bot.echo("<gray>    зависит от: <reset>" .. reqs)
+      end
       if #data.steps > 0 then
         local first, last = data.steps[1], data.steps[#data.steps]
         Bot.echo("<gray>    первый: " .. Bot.step_desc(first) ..
@@ -3461,12 +4226,18 @@ function Bot.command(cmd, arg)
       if args[2] == "+" then
         local diff = tonumber(args[4])
         if not args[3] or not diff then
-          Bot.warn("Формат: <yellow>.бот запись вход + <направление> <сложность>")
+          Bot.warn("Формат: <yellow>.бот запись вход + <направление|портал> <сложность>")
           return
         end
         local entry = Bot.record.entry or {}
         entry.vnum = entry.vnum or Bot.vnum()
-        entry.dir = Bot.dir_form(args[3])
+        local word = Bot.trim(args[3])
+        local dir = Bot.dir_of(Bot.dir_form(word))
+        if dir then
+          entry.dir, entry.via, entry.via_text = dir, nil, nil
+        else
+          entry.via, entry.dir = word, nil
+        end
         entry.maxdiff = diff
         Bot.record.entry = entry
         Bot.echo("<green>Вход в зону: <reset>" .. Bot.entry_desc(entry))
@@ -3479,8 +4250,11 @@ function Bot.command(cmd, arg)
       ", шагов " .. tostring(#Bot.record.steps) ..
       ", в очереди " .. tostring(#Bot.record.queue) ..
       ", отложено " .. tostring(#Bot.record.deferred) ..
+      ", частей до текущей " .. tostring(#(Bot.record.pending or {})) ..
       ", потеряно ходов " .. tostring(Bot.record.drops))
     Bot.echo("<gray>  вход: <reset>" .. Bot.entry_desc(Bot.record.entry))
+    local reqs = Bot.requires_desc({ requires = Bot.record.requires })
+    if reqs ~= "" then Bot.echo("<gray>  зависит от: <reset>" .. reqs) end
     return
   end
 
@@ -3520,9 +4294,14 @@ function Bot.command(cmd, arg)
     end
 
     if mode == "add" then
+      local expanded, exp_err = Bot.expand_requirements(args)
+      if not expanded then
+        Bot.warn("<orange>Круг не изменён: " .. tostring(exp_err))
+        return
+      end
       local have = {}
       for _, zone in ipairs(L.list) do have[zone] = true end
-      for _, zone in ipairs(args) do
+      for _, zone in ipairs(expanded) do
         if not have[zone] then
           L.list[#L.list + 1] = zone
           have[zone] = true
@@ -3541,7 +4320,12 @@ function Bot.command(cmd, arg)
       L.list = keep
       if L.idx > #L.list then L.idx = 0 end
     else
-      L.list = Bot.copy_list(args)
+      local expanded, exp_err = Bot.expand_requirements(args)
+      if not expanded then
+        Bot.warn("<orange>Круг не изменён: " .. tostring(exp_err))
+        return
+      end
+      L.list = Bot.copy_list(expanded)
       L.idx = 0
       L.deleteAt = {}
       Bot.circleDelete = nil
@@ -3572,10 +4356,12 @@ function Bot.command(cmd, arg)
       Bot.warn("Зона «" .. tostring(zone) .. "»: " .. tostring(err))
       return
     end
+    local reqs = Bot.requires_desc(data)
     Bot.echo("<green>Зона <cyan>" .. zone .. "<green> перечитана: <yellow>" ..
       tostring(#data.steps) .. "<green> шагов, режим <reset>" ..
       (data.mode == "list" and "список" or "все") ..
-      "\n<gray>вход: " .. Bot.entry_desc(data.entry))
+      "\n<gray>вход: " .. Bot.entry_desc(data.entry) ..
+      (reqs ~= "" and ("\n<gray>зависит от: <reset>" .. reqs) or ""))
     return
   end
 
@@ -4036,6 +4822,11 @@ function Bot.tick(generation)
     end
   end
 
+  -- слепота: «Вы ослепли!» — комната темна, look обгоняет снятие слепоты.
+  -- Пока не прозрели, маршрут стоит; снятие пробуем сами (Bot.blind_tick).
+  -- Незапущенный бот ничего не делает и не пишет (состояние только запоминается).
+  if Bot.blind and not Bot.paused and Bot.running() then Bot.blind_tick() end
+
   if Bot.state == "walk" and not Bot.paused then
     if Bot.combat and Bot.combat.check_timeout then Bot.combat.check_timeout() end
     if Bot.hp_critical() then
@@ -4043,7 +4834,9 @@ function Bot.tick(generation)
         " ниже порога — останавливаюсь")
       return
     end
-    if Bot.rest_tick() then
+    if Bot.blind then
+      -- ждём прозрения (попытки снятия — в Bot.blind_tick)
+    elseif Bot.rest_tick() then
       -- отдыхаем: маршрут ждёт, пока не наберём выносливость
     elseif Bot.expect and Bot.deadline > 0 and Bot.now() > Bot.deadline then
       if Bot.walk and Bot.walk.timeout then Bot.walk.timeout() end

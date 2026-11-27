@@ -116,6 +116,8 @@ function W.pulse()
     return Bot.fail("HP " .. tostring(Bot.hp) .. "/" .. tostring(Bot.hpMax) ..
       " ниже порога — останавливаюсь")
   end
+  -- ослепли: комнату не видно — ходы не шлём (ждём «Вы прозрели!»)
+  if Bot.blind then return end
   -- kill отправлен, ждём боевой промпт — шаг не двигаем
   if Bot.combat and Bot.combat.pending and Bot.combat.pending() then return end
   if Bot.rest_tick() then return end
@@ -304,6 +306,13 @@ end
 
 function W.move(step, retry)
   if not step or not step.dir then return end
+  -- ослепли: комнату не видно — ход отложим до «Вы прозрели!»
+  if Bot.blind then
+    Bot.dbg("[move] ослеп — ход «" .. tostring(step.dir) .. "» отложен")
+    Bot.expect, Bot.awaiting = nil, false
+    Bot.deadline = 0
+    return
+  end
   -- в бою и пока ждём боевой промпт после атаки не двигаемся (ход отложим)
   if Bot.in_battle() or (Bot.combat and Bot.combat.pending and Bot.combat.pending()) then
     Bot.dbg("[move] бой/ожидание боя — ход «" .. tostring(step.dir) .. "» отложен")
@@ -410,6 +419,9 @@ function W.on_room(vnum)
       Bot.warn("<green>Движение восстановилось")
     end
   end
+
+  -- пока ослепли, комнаты не сверяем: на прозрении сделает W.resync
+  if Bot.blind then return end
 
   -- recovery-путь: VNUM заранее неизвестен, идём по карте
   if Bot.walk_repair then return W.on_room_repair(vnum) end
@@ -581,6 +593,7 @@ function W.repair_step()
   local rep = Bot.walk_repair
   if not rep then return W.pulse() end
   if Bot.in_battle() then return end   -- в бою не двигаемся (recovery отложим)
+  if Bot.blind then return end         -- ослепли: recovery отложим
 
   if #rep.dirs == 0 then
     Bot.walk_repair = nil

@@ -1,10 +1,10 @@
 -- Создайте триггеры:
--- name: Room Exits Catch
+-- name: roomExitsCatch
 -- regex: ^\[ Exits: (?<exits>[NESWUD\(\)\s]+) \]$
 -- regex: ^\[ Exits: (?<exits>None!) \]$
 -- body: MudMapper.update_room(matches.exits)
 
--- name: Vision Fail Trigger
+-- name: visionFailTrigger
 -- excact match: Здесь темно...
 -- exact match: Вы последовали за кем-то.
 -- body: MudMapper.on_vision_fail()
