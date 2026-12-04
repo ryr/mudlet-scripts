@@ -107,7 +107,7 @@ Death trap — комната, при входе в которую игрок м
 
 Установка: алиас Mudlet с паттерном `^дт\s+(?<dir>.+)$` (тело — код из файла). Нужен `mapper.lua` и пакет `generic_mapper`.
 
-## GroupEquipmentLook.lua
+## groupEquipmentLook.lua
 
 `GroupEquipmentLook` разбирает вывод `look <игрок>` (блок «использует:» / «в превосходном состоянии») и умеет пакетно проверять экипировку всей группы, сообщая в групповой канал, чего не хватает каждому.
 
@@ -218,7 +218,7 @@ cecho("<yellow>color_table (" .. #names .. "):<reset>\n" .. table.concat(names, 
 
 ## Требования
 
-- Mudlet 4.x для `antibot.lua`, `mapper.lua`, `sendClear.lua` и `aliases/mudMapperPathfinder.lua` (используются `utf8`, `msdp`, `getEpoch`, `raiseEvent`, `sendAll`), Mudlet 5+ для `GroupEquipmentLook.lua`.
+- Mudlet 4.x для `antibot.lua`, `mapper.lua`, `sendClear.lua` и `aliases/mudMapperPathfinder.lua` (используются `utf8`, `msdp`, `getEpoch`, `raiseEvent`, `sendAll`), Mudlet 5+ для `groupEquipmentLook.lua`.
 - Пакет [`generic_mapper`](https://wiki.mudlet.org/w/Manual:Generic_Mapper) для `mapper.lua` (глобальный объект `map`).
 - Python 3 для инструментов бота (`bot/tools/`); `install_bot.py` и `mudlet_mcp.py` требуют включённого AI-доступа (MCP) в настройках Mudlet и открытого профиля.
 - Пакет `demonnic.chat` для уведомлений в OOC (`antibot.lua`).

@@ -1,3 +1,5 @@
+char_name = char_name or ""
+
 is_necr = is_necr or false
 is_ranger = is_ranger or false
 
@@ -21,17 +23,24 @@ if is_necr then
 end
 
 -- ротация заклинаний
-default_necr_rotation = {
-  { num = 1, key = "доминирование",    value = "доминирование" },
-  { num = 2, key = "оковы тьмы",       value = "оковы.тьмы" },
-  { num = 3, key = "облако яда",       value = "облако.яда" },
-  { num = 4, key = "оковы безмолвия",  value = "оковы.безмолвия" },
-  { num = 5, key = "массовый вред",    value = "масс.вред" },
+necr_rotation_table = {
+  { num = 1, key = "доминирование",   value = "доминирование" },
+  { num = 2, key = "оковы тьмы",      value = "оковы.тьмы" },
+  { num = 3, key = "облако яда",      value = "облако.яда" },
+  { num = 4, key = "оковы безмолвия", value = "оковы.безмолвия" },
+  { num = 5, key = "массовый вред",   value = "масс.вред" },
+  { num = 6, key = "волна ужаса",     value = "волна.ужаса" },
 }
+necr_rotation = "1 2 3 4 5"
 
 -- текущая ротация заклов
-spell_rotation_list = default_necr_rotation
-spellRotator = createRotator(spell_rotation_list)
+spell_rotation_table = {}
+spell_rotation = ""
+if is_necr then
+  spell_rotation_table = necr_rotation_table
+  spell_rotation = necr_rotation
+end
+spellRotator = createRotator(spell_rotation_table, spell_rotation)
 -- признак того идет сейчас ротация или нет
 is_spell_rotating = is_spell_rotating or false
 

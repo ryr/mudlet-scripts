@@ -71,4 +71,4 @@ list:
 	@ls -1 bot/botCore.lua bot/botWalk.lua bot/botCombat.lua bot/botPanel.lua bot/mapperEchoFix.lua bot/aliases/*.lua bot/zones/*.lua
 	@echo ""
 	@echo "Остальные скрипты (ставятся вручную, инструкция в шапке файла):"
-	@ls -1 antibot.lua mapper.lua mapperLabel.lua sendClear.lua groupEquipmentLook.lua init.lua autoAttack.lua autoAttackCaster.lua aliases/mudMapperPathfinder.lua aliases/mudMapperDt.lua triggers/*.lua
+	@ls -1 antibot.lua mapper.lua mapperLabel.lua sendClear.lua groupEquipmentLook.lua init.lua autoAttack.lua autoAttackCaster.lua aliases/mudMapperPathfinder.lua aliases/mudMapperDt.lua aliases/caster/rotation.lua triggers/caster/*.lua
