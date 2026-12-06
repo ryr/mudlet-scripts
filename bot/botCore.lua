@@ -35,6 +35,8 @@
 --       { dir = "юг", room = 506022 },     -- ход; room = ожидаемый VNUM после хода
 --       { cmd = "вл $tempMoney;снять 500000", room = 506023 }, -- действие в комнате
 --     },
+--     -- триггеры зоны (реакции на строки) живут в companion-файле
+--     -- <зона>.trigger.lua: генератор маршрута его не трогает
 --   }
 -- =====================================================================
 
@@ -163,6 +165,13 @@ Bot.recover = Bot.recover or { step = 0, count = 0, fails = 0 }
 Bot.timers = Bot.timers or {}
 Bot.triggers = Bot.triggers or {}
 Bot.handlers = Bot.handlers or {}
+-- временные триггеры зоны (<зона>.trigger.lua): снимаются на стоп/конце зоны
+Bot.zoneTriggers = Bot.zoneTriggers or {}
+-- кеш загруженных модулей триггеров: [зона] = { src = "...", rules = {...} }.
+-- Пока текст файла не изменился, повторная загрузка возвращает ТОТ ЖЕ список
+-- правил — поэтому local-переменные файла (замыкания body) переживают
+-- .бот старт / .бот продолжить.
+Bot.triggerModules = Bot.triggerModules or {}
 
 Bot.doorAttempts = Bot.doorAttempts or 0
 Bot.lastSent = Bot.lastSent or ""
@@ -1371,6 +1380,79 @@ function Bot.save_zone(name, data)
   return true
 end
 
+-- ===================== триггеры зоны (<зона>.trigger.lua) =====================
+-- Companion-файл рядом с маршрутом: обычный Lua-модуль со списком правил.
+-- Генератор маршрута (save_zone) его не читает и не пишет: ручные правки
+-- переживают .бот бить / .бот режим / повторную запись зоны.
+--
+--   return {
+--     { regex = "^...(?<num>...)...$", room = 302050,
+--       body = function(matches) return "команда " .. matches.num end },
+--   }
+--
+-- regex — PCRE как у обычного триггера Mudlet (именованные группы (?<имя>...));
+-- body — функция(matches) -> команда | nil (может сама вызвать Bot.send),
+--        строкой тоже можно: "return 'команда ' .. matches.num";
+-- send — шаблон команды, $имя подставляется из matches[имя];
+-- room — срабатывать только в этой комнате (правил можно много, у каждого свой room);
+-- once — один раз за проход.
+
+function Bot.trigger_path(name)
+  return Bot.base_dir() .. "/zones/" .. tostring(name) .. ".trigger.lua"
+end
+
+-- сбросить кеш модуля триггеров: следующая загрузка выполнит файл заново
+-- (local-переменные начнутся с начальных значений)
+function Bot.reset_zone_triggers(name)
+  if name and Bot.triggerModules then Bot.triggerModules[name] = nil end
+end
+
+-- список правил из companion-файла; nil — файла нет (это нормально),
+-- nil, err — файл есть, но битый/не той формы (зона не стартует).
+-- Кеш по тексту исходника: пока файл не менялся, возвращаем тот же список
+-- правил (и те же замыкания) — так local-переменные файла сохраняют значения.
+function Bot.read_zone_triggers(name)
+  local path = Bot.trigger_path(name)
+  local f = io.open(path, "rb")
+  if not f then
+    if Bot.triggerModules then Bot.triggerModules[name] = nil end
+    return nil
+  end
+  local src = f:read("*a")
+  f:close()
+  local cached = Bot.triggerModules and Bot.triggerModules[name]
+  if cached and cached.src == src then
+    return cached.rules
+  end
+  local function fail(msg)
+    if Bot.triggerModules then Bot.triggerModules[name] = nil end
+    return nil, msg
+  end
+  local chunk, err = chunk_load(src, "@" .. path)
+  if not chunk then return fail("триггеры: синтаксис: " .. tostring(err)) end
+  local ok, list = pcall(chunk)
+  if not ok then return fail("триггеры: ошибка: " .. tostring(list)) end
+  if type(list) ~= "table" then
+    return fail("триггеры: ожидался список правил: " .. path)
+  end
+  local rules = {}
+  for i, rule in ipairs(list) do
+    if type(rule) ~= "table" or type(rule.regex) ~= "string" or rule.regex == "" then
+      return fail("триггеры: правило #" .. tostring(i) .. " без regex: " .. path)
+    end
+    if rule.body ~= nil and type(rule.body) ~= "function" and type(rule.body) ~= "string" then
+      return fail("триггеры: правило #" .. tostring(i) ..
+        ": body — функция или строка: " .. path)
+    end
+    rules[#rules + 1] = rule
+  end
+  local result = #rules > 0 and rules or nil
+  if Bot.triggerModules then
+    Bot.triggerModules[name] = { src = src, rules = result }
+  end
+  return result
+end
+
 -- только чтение файла и нормализация: без кэша и без переноса «не бить»
 function Bot.read_zone(name)
   local path = Bot.zone_path(name)
@@ -1401,6 +1483,12 @@ function Bot.read_zone(name)
   else
     data.final_steps = nil
   end
+  -- триггеры зоны — в companion-файле <зона>.trigger.lua; маршрут их не касается.
+  -- Битый companion не ломает сам маршрут (запись/правила читаются), но зона
+  -- не стартует: ошибка лежит в data.triggersError и проверяется в begin_zone.
+  local triggers, terr = Bot.read_zone_triggers(name)
+  data.triggers = triggers
+  data.triggersError = terr
   -- сложность в файле — число; «+3» из ручной правки тоже принимаем
   if type(data.entry) == "table" and data.entry.maxdiff ~= nil then
     local n = tonumber((tostring(data.entry.maxdiff):gsub("^%+", "")))
@@ -1458,7 +1546,9 @@ function Bot.zone_files()
       listed = pcall(function()
         for entry in iter, state, init do
           local name = tostring(entry):match("^(.+)%.lua$")
-          if name and name ~= "" then names[#names + 1] = name end
+          if name and name ~= "" and not name:match("%.trigger$") then
+            names[#names + 1] = name
+          end
         end
       end)
       if not listed then names = {} end
@@ -1475,7 +1565,9 @@ function Bot.zone_files()
         listed = true
         for line in tostring(text):gmatch("[^\r\n]+") do
           local name = line:match("^(.+)%.lua$")
-          if name and name ~= "" then names[#names + 1] = name end
+          if name and name ~= "" and not name:match("%.trigger$") then
+            names[#names + 1] = name
+          end
         end
       end
       if not listed then names = {} end
@@ -1894,6 +1986,11 @@ function Bot.record_stop()
       data.requires = reqs
       -- финальные действия остаются только у последней зоны
       if idx == last_i and old then data.final_steps = old.final_steps end
+      -- companion-триггеры не пишутся в маршрут, но пусть остаются в кэше зоны
+      if old then
+        data.triggers = old.triggers
+        data.triggersError = old.triggersError
+      end
       if data.mode == "list" and Bot.count(data.kill) == 0 and
         Bot.count(data.aggro) == 0 then
         Bot.warn("<orange>Зона «" .. tostring(name) ..
@@ -2746,6 +2843,10 @@ function Bot.begin_zone(name)
     Bot.warn("Зона «" .. tostring(name) .. "»: " .. tostring(err))
     return Bot.next_zone()
   end
+  if data.triggersError then
+    Bot.warn("Триггеры зоны «" .. tostring(name) .. "»: " .. tostring(data.triggersError))
+    return Bot.next_zone()
+  end
   if #data.steps == 0 then
     Bot.warn("Маршрут зоны «" .. tostring(name) .. "» пуст")
     return Bot.next_zone()
@@ -2912,6 +3013,8 @@ function Bot.walk_begin()
     Bot.blindWarned = nil
     Bot.warn("<orange>Ослеп: маршрут ждёт, пока не прозрею")
   end
+  -- триггеры зоны ставим до первого шага маршрута
+  Bot.arm_zone_triggers()
   if Bot.walk and Bot.walk.begin then
     Bot.walk.begin()
   else
@@ -2956,6 +3059,7 @@ function Bot.stop(reason)
   Bot.holdWarned = nil
   Bot.final_i = nil
   Bot.trigger = nil
+  Bot.disarm_zone_triggers()
   if Bot.route then Bot.stats_log() end
   Bot.route = nil
   Bot.i = 0
@@ -2991,6 +3095,10 @@ function Bot.resume_continue()
   local route = Bot.reload_zone(r.zone) or r.route
   if not route or type(route.steps) ~= "table" then
     Bot.warn("Зона «" .. tostring(r.zone) .. "» не читается — продолжение отменено")
+    return
+  end
+  if route.triggersError then
+    Bot.warn("Триггеры зоны «" .. tostring(r.zone) .. "»: " .. tostring(route.triggersError))
     return
   end
 
@@ -3065,6 +3173,7 @@ function Bot.finish_zone(reason)
   Bot.echo("<green>Зона <cyan>" .. tostring(zone) .. "<green> закончена" ..
     (reason and (" (" .. tostring(reason) .. ")") or ""))
   Bot.stats_log()
+  Bot.disarm_zone_triggers()
   Bot.zone = nil
   Bot.route = nil
   Bot.i = 0
@@ -4351,6 +4460,8 @@ function Bot.command(cmd, arg)
       Bot.warn("Зона «" .. zone .. "» уже идёт — сначала <yellow>.бот стоп")
       return
     end
+    -- явная перезагрузка = сброс и маршрута, и состояния триггеров зоны
+    Bot.reset_zone_triggers(zone)
     local data, err = Bot.reload_zone(zone)
     if not data then
       Bot.warn("Зона «" .. tostring(zone) .. "»: " .. tostring(err))
@@ -4405,6 +4516,21 @@ function Bot.command(cmd, arg)
       for i, step in ipairs(data.final_steps) do
         Bot.echo(string.format("<gray>%3d. <reset>%s", i, Bot.step_desc(step)))
       end
+    end
+    if type(data.triggers) == "table" and #data.triggers > 0 then
+      Bot.echo("<green>Триггеры зоны: <yellow>" .. tostring(#data.triggers))
+      for i, rule in ipairs(data.triggers) do
+        local action = "?"
+        if type(rule.send) == "string" then action = rule.send
+        elseif type(rule.body) == "function" then action = "function"
+        elseif type(rule.body) == "string" then action = "body" end
+        Bot.echo(string.format("<gray>%3d. <reset>%s<gray> -> <cyan>%s<gray>%s",
+          i, tostring(rule.regex), tostring(action),
+          rule.room ~= nil and (" @ " .. tostring(rule.room)) or ""))
+      end
+    end
+    if data.triggersError then
+      Bot.warn("<orange>Триггеры зоны: " .. tostring(data.triggersError))
     end
     return
   end
@@ -4674,6 +4800,10 @@ end
 local function kill_old()
   for _, id in pairs(Bot.triggers) do kill_trigger_id(id) end
   Bot.triggers = {}
+  for _, id in pairs(Bot.zoneTriggers or {}) do kill_trigger_id(id) end
+  Bot.zoneTriggers = {}
+  -- после перезагрузки скрипта старые замыкания не должны жить
+  Bot.triggerModules = {}
   for _, id in pairs(Bot.handlers) do
     if type(id) == "number" and id > 0 then killAnonymousEventHandler(id) end
   end
@@ -4731,6 +4861,119 @@ function Bot.arm_triggers()
   -- сервер запретил атаку: мирное/квестовое существо — запоминаем и больше не бьём
   T.refused = tempRegexTrigger("^Ваши убеждения не позволяют вам сделать этого",
     function() Bot.safe("отказ атаки", Bot.on_attack_refused) end)
+end
+
+-- ===================== триггеры зоны (<зона>.trigger.lua) =====================
+-- Правила живут в companion-файле и ставятся только на время прохода зоны:
+-- Bot.walk_begin -> Bot.arm_zone_triggers, стоп/конец зоны -> disarm.
+--
+--   return {
+--     { regex = "^...(?<num>...)...$", room = 302050,
+--       body = function(matches) return "команда " .. matches.num end },
+--     { regex = "...", room = 302051, send = "команда $имя" },
+--   }
+--
+-- body — функция(matches) -> команда | nil (строка кода тоже поддерживается);
+-- send — шаблон: $имя подставляется из matches[имя] (named-группы PCRE);
+-- room — фильтр комнаты (у каждого правила свой); once — один раз за проход.
+-- local в начале файла общий для body-функций (замыкания) и сохраняет значения
+-- между .бот старт / .бот продолжить, пока текст файла не изменился.
+-- Строковый body файловых local не видит: он компилируется отдельно.
+
+-- body-строку компилируем один раз: результат кэшируем в самом правиле
+local function zone_trigger_body_fn(rule)
+  if rule._bodyFn then return rule._bodyFn end
+  if type(rule.body) == "function" then return rule.body end
+  if type(rule.body) ~= "string" or rule.body == "" then return nil end
+  local chunk, err = chunk_load("return function(matches)\n" .. rule.body .. "\nend",
+    "=zone_trigger_body")
+  if not chunk then
+    rule._bodyErr = tostring(err)
+    return nil
+  end
+  local ok, fn = pcall(chunk)
+  if not ok or type(fn) ~= "function" then
+    rule._bodyErr = tostring(fn)
+    return nil
+  end
+  rule._bodyFn = fn
+  return fn
+end
+
+-- шаблон send: $имя -> matches[имя] (named-группа PCRE)
+function Bot.zone_trigger_send(rule)
+  local template = tostring(rule.send or "")
+  if template == "" then return nil end
+  return (template:gsub("%$([%a_][%w_]*)", function(name)
+    local value = type(matches) == "table" and matches[name] or nil
+    return value ~= nil and tostring(value) or ""
+  end))
+end
+
+-- сработал триггер: проверяем состояние/комнату и отправляем команду
+function Bot.zone_trigger_fire(rule)
+  if Bot.state ~= "walk" or Bot.paused then return false end
+  if rule.room ~= nil and Bot.vnum() ~= tostring(rule.room) then return false end
+  local cmd
+  if type(rule.send) == "string" and rule.send ~= "" then
+    cmd = Bot.zone_trigger_send(rule)
+  else
+    local fn = zone_trigger_body_fn(rule)
+    if not fn then
+      if rule._bodyErr and not rule._bodyWarned then
+        rule._bodyWarned = true
+        Bot.warn("<red>триггеры: ошибка в body: " .. tostring(rule._bodyErr))
+      end
+      return false
+    end
+    local ok, result = pcall(fn, matches)
+    if not ok then
+      if not rule._bodyWarned then
+        rule._bodyWarned = true
+        Bot.warn("<red>триггеры: ошибка в body: " .. tostring(result))
+      end
+      return false
+    end
+    cmd = result
+  end
+  cmd = Bot.trim(cmd or "")
+  if cmd == "" then return false end
+  Bot.dbg("[триггеры] " .. cmd)
+  return Bot.send(cmd)
+end
+
+function Bot.disarm_zone_triggers()
+  for _, id in ipairs(Bot.zoneTriggers or {}) do
+    if type(id) == "number" and id > 0 then killTrigger(id) end
+  end
+  Bot.zoneTriggers = {}
+end
+
+function Bot.arm_zone_triggers()
+  Bot.disarm_zone_triggers()
+  local list = Bot.route and Bot.route.triggers
+  if type(list) ~= "table" or #list == 0 then return end
+  for _, rule in ipairs(list) do
+    if type(rule) == "table" and type(rule.regex) == "string" and rule.regex ~= "" then
+      -- body-строку компилируем заранее: ошибка видна сразу, а не в бою
+      if type(rule.body) == "string" and rule.body ~= "" then
+        if not zone_trigger_body_fn(rule) and rule._bodyErr then
+          Bot.warn("<red>триггеры: ошибка в body правила «" .. tostring(rule.regex) ..
+            "»: " .. tostring(rule._bodyErr))
+        end
+      end
+      local ok, id = pcall(tempRegexTrigger, rule.regex,
+        function() Bot.safe("триггеры", Bot.zone_trigger_fire, rule) end,
+        rule.once and 1 or nil)
+      if ok and type(id) == "number" and id > 0 then
+        Bot.zoneTriggers[#Bot.zoneTriggers + 1] = id
+      else
+        Bot.warn("<orange>триггеры: не удалось поставить «" ..
+          tostring(rule.regex) .. "»: " .. tostring(id))
+      end
+    end
+  end
+  Bot.dbg("[триггеры] зоны: " .. tostring(#Bot.zoneTriggers))
 end
 
 function Bot.arm_events()

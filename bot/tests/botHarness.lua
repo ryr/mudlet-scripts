@@ -63,8 +63,33 @@ end
 function killTimer(id) timers[id] = nil end
 function tempPromptTrigger() return 0 end
 function tempColorTrigger() return 0 end
-function tempRegexTrigger() return 0 end
-function killTrigger() end
+-- tempRegexTrigger: реестр вместо заглушки, чтобы тесты могли «выстрелить»
+-- триггером зоны (<зона>.trigger.lua) и проверить подстановку/фильтры.
+local tempTriggers, nextTempTriggerId = {}, 1
+function tempRegexTrigger(pattern, fn, expiry)
+  local id = nextTempTriggerId
+  nextTempTriggerId = nextTempTriggerId + 1
+  tempTriggers[id] = { pattern = pattern, fn = fn, left = tonumber(expiry) or -1 }
+  return id
+end
+function killTrigger(id)
+  if type(id) == "number" then tempTriggers[id] = nil end
+end
+-- имитация срабатывания: Mudlet кладёт захваты в глобальную matches
+local function fireTrigger(id, m)
+  local t = tempTriggers[id]
+  if not t then return false end
+  local before = matches
+  matches = m or {}
+  local ok, err = pcall(t.fn)
+  matches = before
+  if not ok then fail("триггер упал: " .. tostring(err)) end
+  if t.left > 0 then
+    t.left = t.left - 1
+    if t.left == 0 then tempTriggers[id] = nil end
+  end
+  return true
+end
 function registerAnonymousEventHandler() return 0 end
 function killAnonymousEventHandler() end
 function getMudletHomeDir() return HOME end
@@ -2498,6 +2523,224 @@ Bot.trigger.deadline = Bot.now() - 1
 Bot.walk.pulse()
 check(Bot.state == "idle" and tostring(Bot.lastFail):find("не дождался") ~= nil,
   "trigger: таймаут — останов (получено: " .. tostring(Bot.lastFail) .. ")")
+
+-- ===== triggers: companion-файл зоны <зона>.trigger.lua =====
+local function write_file(path, text)
+  local f = assert(io.open(path, "wb"))
+  f:write(text)
+  f:close()
+end
+
+Bot.save_zone("trigzone", {
+  entry = { vnum = "302049", dir = "юг", maxdiff = 3, title = "Логовище" },
+  steps = { { cmd = "качнуть круг", room = 302050 } },
+})
+write_file(Bot.trigger_path("trigzone"), [==[
+return {
+  { regex = "^кольцо (?<n>.+)$", room = 302050,
+    body = function(m) return "остановить " .. m.n end },
+  { regex = "^сундук$", room = 302051,
+    body = function(m) return "открыть сундук" end },
+  { regex = "^мост$", send = "идти", once = true },
+  { regex = "^эхо (?<n>.+)$", body = "return 'повтор ' .. matches.n" },
+}
+]==])
+Bot.zones["trigzone"] = nil
+local tz = Bot.read_zone("trigzone")
+check(tz and type(tz.triggers) == "table" and #tz.triggers == 4 and
+  type(tz.triggers[1].body) == "function",
+  "триггеры: companion читается, body — функция")
+
+Bot.route, Bot.zone = tz, "trigzone"
+Bot.state, Bot.paused = "walk", false
+Bot.hp, Bot.hpMax = 1000, 1000
+Bot.config.dry = false
+antiBotLastSent = 0
+msdp.ROOM = { VNUM = 302050, NAME = "Кольца", EXITS = {} }
+Bot.arm_zone_triggers()
+check(#Bot.zoneTriggers == 4, "триггеры: поставлены (получено " ..
+  tostring(#Bot.zoneTriggers) .. ")")
+local t1, t2 = Bot.zoneTriggers[1], Bot.zoneTriggers[2]
+local t3, t4 = Bot.zoneTriggers[3], Bot.zoneTriggers[4]
+sent = {}
+fireTrigger(t1, { n = "пятое" })
+check(sent[#sent] == "остановить пятое",
+  "триггеры: body-функция вернула команду (получено " .. tostring(sent[#sent]) .. ")")
+
+-- разные комнаты: правило 302050 молчит в 302051, правило 302051 — наоборот
+fireTrigger(t2, {})
+check(#sent == 1, "триггеры: правило другой комнаты не срабатывает")
+msdp.ROOM = { VNUM = 302051, NAME = "Сокровищница", EXITS = {} }
+sent = {}
+fireTrigger(t2, {})
+check(sent[#sent] == "открыть сундук",
+  "триггеры: правило для 302051 срабатывает (получено " .. tostring(sent[#sent]) .. ")")
+fireTrigger(t1, { n = "пятое" })
+check(#sent == 1, "триггеры: правило 302050 молчит в 302051")
+
+-- body-строка и once
+msdp.ROOM = { VNUM = 302050, NAME = "Кольца", EXITS = {} }
+sent = {}
+fireTrigger(t4, { n = "гром" })
+check(sent[#sent] == "повтор гром",
+  "триггеры: body-строка работает (получено " .. tostring(sent[#sent]) .. ")")
+fireTrigger(t3, {})
+fireTrigger(t3, {})
+check(#sent == 2 and sent[#sent] == "идти",
+  "триггеры: once срабатывает один раз (получено " .. tostring(#sent) .. ")")
+
+-- остановка снимает триггеры зоны
+Bot.disarm_zone_triggers()
+check(#Bot.zoneTriggers == 0 and tempTriggers[t1] == nil,
+  "триггеры: сняты при остановке")
+Bot.state = "idle"
+
+-- walk_begin сам ставит триггеры зоны
+Bot.route = { triggers = tz.triggers, steps = { { wait = 0.1 } } }
+Bot.zone = "trigzone"
+Bot.state, Bot.paused = "walk", false
+Bot.i = 1
+Bot.hp, Bot.hpMax = 1000, 1000
+Bot.mv, Bot.mvMax = 1800, 2000
+Bot.expect, Bot.awaiting = nil, false
+Bot.deadline, Bot.waitUntil = 0, 0
+Bot.battle, Bot.mobs = false, {}
+Bot.config.restBelow, Bot.config.lowHpPercent = 0, 0
+Bot.combat.engagedAt, Bot.combat.attacked = 0, nil
+Bot.walk_repair, Bot.jump = nil, nil
+Bot.queue = {}
+Bot.walk_begin()
+check(#Bot.zoneTriggers == 4, "триггеры: walk_begin ставит (получено " ..
+  tostring(#Bot.zoneTriggers) .. ")")
+Bot.disarm_zone_triggers()
+Bot.state, Bot.route, Bot.zone, Bot.i = "idle", nil, nil, 0
+advance(0.2)
+
+-- companion не трогается перезаписью маршрута (.бот бить / повторная запись)
+Bot.save_zone("trigzone", Bot.read_zone("trigzone"))
+local tz2 = Bot.read_zone("trigzone")
+check(tz2 and type(tz2.triggers) == "table" and #tz2.triggers == 4 and
+  type(tz2.triggers[1].body) == "function",
+  "триггеры: companion пережил перезапись зоны")
+
+-- нет companion — ошибки нет
+Bot.save_zone("notrig", { steps = {} })
+local nt = Bot.read_zone("notrig")
+check(nt and nt.triggers == nil, "триггеры: без companion загрузка без ошибок")
+
+-- битый companion — понятная ошибка, но маршрут читается и запись не ломается
+Bot.save_zone("badtrig", { steps = {} })
+write_file(Bot.trigger_path("badtrig"), "return {")
+local bz = Bot.read_zone("badtrig")
+check(bz and type(bz.triggersError) == "string" and
+  bz.triggersError:find("триггеры") ~= nil,
+  "триггеры: битый companion — ошибка в triggersError (получено: " ..
+  tostring(bz and bz.triggersError) .. ")")
+Bot.state, Bot.zone, Bot.queue, Bot.paused = "idle", nil, {}, false
+Bot.begin_zone("badtrig")
+check(Bot.state == "idle" and Bot.zone == nil,
+  "триггеры: битый companion не даёт стартовать зону")
+
+-- .trigger.lua не считается отдельной зоной
+local files = Bot.zone_files() or {}
+local has_zone, has_trig = false, false
+for _, name in ipairs(files) do
+  if name == "trigzone" then has_zone = true end
+  if name == "trigzone.trigger" then has_trig = true end
+end
+check(has_zone and not has_trig, "триггеры: .trigger.lua не попадает в список зон")
+Bot.zones["trigzone"] = nil
+Bot.zones["notrig"] = nil
+
+-- ===== triggers: local-переменные файла переживают старт/продолжение =====
+Bot.save_zone("localzone", { steps = { { wait = 0.1 } } })
+local local_src = [==[
+local shared = { flash = nil, count = 0 }
+return {
+  { regex = "^set (?<n>.+)$", room = 302050,
+    body = function(m)
+      shared.flash = m.n
+      shared.count = shared.count + 1
+      return "set " .. m.n .. "/" .. shared.count
+    end },
+  { regex = "^get$", room = 302050,
+    body = function(m)
+      if shared.flash then return "get " .. shared.flash .. "/" .. shared.count end
+    end },
+}
+]==]
+write_file(Bot.trigger_path("localzone"), local_src)
+
+local function arm_localzone()
+  Bot.route = Bot.read_zone("localzone")
+  Bot.zone = "localzone"
+  Bot.state, Bot.paused = "walk", false
+  Bot.hp, Bot.hpMax = 1000, 1000
+  Bot.config.dry = false
+  antiBotLastSent = 0
+  msdp.ROOM = { VNUM = 302050, NAME = "Кольца", EXITS = {} }
+  Bot.arm_zone_triggers()
+end
+
+arm_localzone()
+sent = {}
+fireTrigger(Bot.zoneTriggers[1], { n = "треть" })
+fireTrigger(Bot.zoneTriggers[2], {})
+check(sent[1] == "set треть/1" and sent[2] == "get треть/1",
+  "local: переменная файла общая для body (получено " ..
+  tostring(sent[1]) .. " / " .. tostring(sent[2]) .. ")")
+Bot.disarm_zone_triggers()
+Bot.state = "idle"
+
+-- повторная загрузка того же файла (как .бот старт) — значение сохраняется
+arm_localzone()
+sent = {}
+fireTrigger(Bot.zoneTriggers[2], {})
+check(sent[1] == "get треть/1", "local: сохраняется между стартами (получено " ..
+  tostring(sent[1]) .. ")")
+Bot.disarm_zone_triggers()
+Bot.state = "idle"
+
+-- reload_zone (как .бот продолжить) — тоже сохраняет
+Bot.zones["localzone"] = nil
+Bot.reload_zone("localzone")
+arm_localzone()
+sent = {}
+fireTrigger(Bot.zoneTriggers[2], {})
+check(sent[1] == "get треть/1", "local: reload_zone сохраняет значения")
+Bot.disarm_zone_triggers()
+Bot.state = "idle"
+
+-- правка trigger-файла = новый chunk, local начинаются заново
+write_file(Bot.trigger_path("localzone"), local_src .. "\n-- правка\n")
+arm_localzone()
+sent = {}
+fireTrigger(Bot.zoneTriggers[2], {})
+check(#sent == 0, "local: правка trigger-файла сбрасывает значения")
+Bot.disarm_zone_triggers()
+Bot.state = "idle"
+
+-- .бот перезагрузить сбрасывает и без изменения файла
+arm_localzone()
+sent = {}
+fireTrigger(Bot.zoneTriggers[1], { n = "пят" })
+check(sent[1] == "set пят/1", "local: значение снова установлено")
+Bot.disarm_zone_triggers()
+Bot.state = "idle"
+Bot.command("перезагрузить", "localzone")
+arm_localzone()
+sent = {}
+fireTrigger(Bot.zoneTriggers[2], {})
+check(#sent == 0, "local: .бот перезагрузить сбрасывает значения")
+Bot.disarm_zone_triggers()
+Bot.state = "idle"
+
+-- удаление companion снимает кеш модуля
+os.remove(Bot.trigger_path("localzone"))
+local lz_no = Bot.read_zone("localzone")
+check(lz_no and lz_no.triggers == nil and Bot.triggerModules["localzone"] == nil,
+  "local: удалённый companion снимает кеш")
+Bot.zones["localzone"] = nil
 
 -- ===== ход в бою не шлётся (регрессия «восток во время боя») =====
 Bot.state = "walk"

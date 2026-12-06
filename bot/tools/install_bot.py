@@ -192,7 +192,7 @@ def resolve_zone_home(profile, discovery, strict):
 
 
 def local_zones():
-    """Имена *.lua из репозитория bot/zones (без подпапок и бэкапов)."""
+    """Имена *.lua из репозитория bot/zones (маршруты и companion-триггеры)."""
     if not os.path.isdir(ZONES):
         return []
     return sorted(
@@ -232,14 +232,15 @@ def print_zone_plan(target_dir):
         print("    в bot/zones/ нет .lua-файлов — нечего ставить")
         return
     for action, name, src_mtime, dst_mtime in plan:
+        kind = "триггеры" if name.endswith(".trigger.lua") else "зона"
         if action == "copy":
-            print("    зона  %-24s создать (%s)" % (name, format_time(src_mtime)))
+            print("    %-8s %-24s создать (%s)" % (kind, name, format_time(src_mtime)))
         elif action == "update":
-            print("    зона  %-24s обновить (%s), старый -> backup/%s"
-                  % (name, format_time(src_mtime), backup_name(name, dst_mtime)))
+            print("    %-8s %-24s обновить (%s), старый -> backup/%s"
+                  % (kind, name, format_time(src_mtime), backup_name(name, dst_mtime)))
         else:
-            print("    зона  %-24s пропустить (в профиле не старее: %s)"
-                  % (name, format_time(dst_mtime)))
+            print("    %-8s %-24s пропустить (в профиле не старее: %s)"
+                  % (kind, name, format_time(dst_mtime)))
 
 
 def apply_zone_plan(target_dir, plan):
@@ -248,19 +249,20 @@ def apply_zone_plan(target_dir, plan):
     for action, name, src_mtime, dst_mtime in plan:
         src = os.path.join(ZONES, name)
         dst = os.path.join(target_dir, name)
+        kind = "триггеры" if name.endswith(".trigger.lua") else "зона"
         if action == "copy":
             shutil.copy2(src, dst)
-            print("  зона  %-24s создана (%s)" % (name, format_time(src_mtime)))
+            print("  %-8s %-24s создана (%s)" % (kind, name, format_time(src_mtime)))
         elif action == "update":
             os.makedirs(backup_dir, exist_ok=True)
             backup = os.path.join(backup_dir, backup_name(name, dst_mtime))
             shutil.copy2(dst, backup)
             shutil.copy2(src, dst)
-            print("  зона  %-24s обновлена, старый -> backup/%s"
-                  % (name, os.path.basename(backup)))
+            print("  %-8s %-24s обновлена, старый -> backup/%s"
+                  % (kind, name, os.path.basename(backup)))
         else:
-            print("  зона  %-24s пропущена (в профиле не старее: %s)"
-                  % (name, format_time(dst_mtime)))
+            print("  %-8s %-24s пропущена (в профиле не старее: %s)"
+                  % (kind, name, format_time(dst_mtime)))
 
 
 def sync_zones(profile, discovery, dry_run):
