@@ -88,9 +88,22 @@ local config_defaults = {
   doorRetryLimit  = 5,      -- повторов хода в закрытую дверь до остановки
   doorRetryDelay  = 0.4,    -- сек: даём триггеру отправить «отпер»/«откры» до повтора
   holdRetryDelay = 1.0,   -- сек: повтор хода, пока персонаж замер (без счёта попыток)
+  -- Каст заклинаний: сервер ставит команды в очередь, а персонаж занят кулдауном
+  -- (2 с у произнесения). Ход, отправленный в это окно, выполняется позже, ack не
+  -- приходит — и бот повторял ход, копя команды в очереди (desync/recovery).
+  -- Поэтому: пока идёт каст, ходы не шлём, а очередь чистим «очистить».
+  castBusy        = 2.0,    -- сек: кулдаун каста — персонаж занят после строки каста
+  castSafety      = 0.2,    -- сек: запас на лаг/тик поверх кулдауна
+  clearBeforeAction = true, -- «очистить» перед действием маршрута (cmd-шаг)
+  clearWhenBusy   = true,   -- «очистить» перед ходом, если идёт каст
+  clearOnMoveRetry = true,  -- «очистить» + ход, когда сервер молчит на ход
+  cmdRoomWait     = 2.0,    -- сек: после действия ждём смену комнаты, прежде чем идти
   zoneProbe       = "обл и",  -- запрос при записи: узнать смежные зоны ("" = не спрашивать)
   entryWait       = 5,      -- сек: ждём «Создан экземпляр зоны» после «гг !обл созда»
   entryMinDiff    = 0,      -- минимальная сложность при отказе сервера (0 = обычная, без +N)
+  transitRerunCooldown = 2, -- сек: пауза между повторными перебегами к клетке входа
+  transitRetryLimit    = 30, -- повторов перебега к входу, прежде чем сдаться
+  transitFightLimit    = 6,  -- попыток убить моба, который не пускает пройти
   instanceWait    = 5,      -- сек: ждём ответ на «обл» (список экземпляров зон)
   repopUseInstances = true, -- круг: проверять «обл» (false = идти по списку без проверки)
   repopTick       = 60,     -- сек: как часто круг перепроверяет «обл»
@@ -130,6 +143,14 @@ Bot.roomFightAt = Bot.roomFightAt or 0
 Bot.roomFightProbeAt = Bot.roomFightProbeAt or 0
 Bot.roomFightWarned = Bot.roomFightWarned or nil
 Bot.fightNoiseAt = Bot.fightNoiseAt or 0
+-- каст заклинаний: getEpoch()-время, до которого персонаж занят кулдауном.
+-- См. Bot.cast_line/casting/busy и Bot.clear_queue.
+Bot.castUntil = Bot.castUntil or 0
+Bot.castAt = Bot.castAt or 0
+-- действие маршрута только что отправлено: ждём, пока комната «осела» (портал,
+-- «отодвинуть гонг» и т.п. сервер выполняет из очереди), см. W.move
+Bot.actAt = Bot.actAt or 0
+Bot.actFrom = Bot.actFrom or nil
 -- слепота: «Вы ослепли!» → ждём «Вы прозрели!» (см. Bot.blind_tick)
 Bot.blind = Bot.blind or false
 Bot.blindAt = Bot.blindAt or 0
@@ -333,6 +354,105 @@ function Bot.blocked_by_antibot()
   return type(antiBotLastSent) == "number" and antiBotLastSent ~= 0
 end
 
+-- ===================== каст заклинаний и очередь команд =====================
+-- Сервер обрабатывает команды из очереди: пока персонаж произносит заклинание
+-- (кулдаун 2 с у произнесения), ход не выполняется сразу — он ждёт в очереди.
+-- Подтверждение комнаты опаздывает, бот повторял ход, и в очереди копились
+-- команды: персонаж проходил лишние клетки, карта расходилась с msdp.ROOM.VNUM.
+--
+-- Что делает бот:
+--   * «Вы произнесли магические слова …» → Bot.casting() на castBusy секунд:
+--     ходы не шлём, опоздавший ack не считаем провалом (см. BotWalk);
+--   * перед действием маршрута и при повторе хода шлём «очистить» — оно снимает
+--     ещё не выполненные команды из очереди (в т.ч. касты автоцепочки профиля).
+-- Ветку закрытой двери «очистить» не трогает: там бот ждёт «отпер/откры»
+-- профильного триггера, и очистка отменила бы её саму.
+Bot.cast_patterns = {
+  "^%s*Вы произнесли магические слова",  -- «Вы произнесли магические слова 'оковы тьмы'...»
+  "^%s*Вы начали произносить",           -- начало каста (если сервер присылает)
+}
+
+-- Отказы «занят»: команда не выполнена из-за каста/очереди, а не из-за комнаты.
+-- «Вы не можете идти в этом направлении» сюда НЕ входит — это настоящий отказ
+-- хода, его обрабатывает W.blocked (дверь/направление).
+Bot.cast_busy_patterns = {
+  "^%s*Вы не можете двигаться",
+  "^%s*Вы еще не закончили",
+  "^%s*Вы ещё не закончили",
+  "^%s*Вам сейчас не до этого",
+}
+
+-- Строка про каст/кулдаун? Заодно продлевает окно занятости и убирает строку из
+-- содержимого комнаты (это не существо и не предмет). Возвращает true, если
+-- строку обработали.
+function Bot.cast_line(line)
+  local s = tostring(line or "")
+  if s == "" then return false end
+  local window = (tonumber(Bot.config.castBusy) or 2) +
+    (tonumber(Bot.config.castSafety) or 0)
+
+  for _, pattern in ipairs(Bot.cast_patterns) do
+    if s:find(pattern) then
+      Bot.castAt = Bot.now()
+      Bot.castUntil = Bot.castAt + window
+      Bot.dbg("[каст] персонаж занят до " .. tostring(Bot.castUntil))
+      return true
+    end
+  end
+
+  for _, pattern in ipairs(Bot.cast_busy_patterns) do
+    if s:find(pattern) then
+      if Bot.casting() then Bot.castUntil = Bot.now() + window end
+      Bot.dbg("[каст] отказ «занят»: " .. s)
+      return true
+    end
+  end
+
+  return false
+end
+
+-- идёт каст/кулдаун
+function Bot.casting()
+  return (tonumber(Bot.castUntil) or 0) > Bot.now()
+end
+
+-- персонаж не может действовать: каст/кулдаун или заморозка («Вы замерли…»)
+function Bot.busy()
+  return Bot.hold == true or Bot.casting()
+end
+
+function Bot.cast_reset()
+  Bot.castUntil = 0
+  Bot.castAt = 0
+end
+
+-- ===================== «очистить»: снимаем очередь команд =====================
+-- В профиле sendClear.lua «очистить» добавляет sendWithClear(cmd), но она ещё и
+-- дедуплицирует одинаковые вызовы (isDuplicate). Ходу это мешает: повтор после
+-- таймаута — тот же текст, и второй раз он был бы проглочен. Поэтому бот шлёт
+-- только «очистить», а саму команду — своим Bot.send.
+Bot.clearDisabledUntil = Bot.clearDisabledUntil or 0
+
+-- можно ли сейчас чистить очередь (антибот, пауза бота, пауза очистки профиля)
+function Bot.clear_allowed()
+  if Bot.paused or Bot.config.dry then return false end
+  if Bot.blocked_by_antibot() then return false end
+  -- disableClear(sec) профиля держит свою метку в глобальной clearDisabledUntil
+  local off = rawget(_G, "clearDisabledUntil")
+  if type(off) == "number" then Bot.clearDisabledUntil = off end
+  if Bot.now() < (tonumber(Bot.clearDisabledUntil) or 0) then return false end
+  return true
+end
+
+-- «очистить» — снимает ещё не выполненные команды из очереди сервера.
+-- Возвращает true, если команда действительно ушла.
+function Bot.clear_queue(why)
+  if not Bot.clear_allowed() then return false end
+  Bot.dbg("[очистить] " .. tostring(why or ""))
+  send("очистить")
+  return true
+end
+
 -- Действие из маршрута («.триг …»): выполняем как ввод из командной строки,
 -- чтобы раскрывались алиасы профиля («оов шкаф» → отпер/откр/взя). send()
 -- алиасы не раскрывает — команда уходила бы на сервер текстом.
@@ -350,6 +470,15 @@ function Bot.run_action(cmd)
   Bot.lastSent = cmd
   if cmd:lower():match("^look") or cmd:lower():match("^осмотр") then
     Bot.expect_block()
+  end
+  -- Действие маршрута («войти» в портал, «отодвинуть гонг») сервер выполняет из
+  -- очереди: за кастом оно приедет позже, и бот уйдёт из комнаты раньше смены
+  -- комнаты. Снимаем очередь только когда персонаж в кулдауне каста: без каста
+  -- задержки нет, а лишняя очистка отменила бы ещё не выполненное действие
+  -- (например, «взя все» перед «отодвинуть гонг»).
+  if Bot.config.clearBeforeAction and Bot.casting() then
+    Bot.clear_queue("перед действием: " .. cmd)
+    Bot.cast_reset()
   end
   if type(expandAlias) ~= "function" then return Bot.send(cmd) end
   Bot.dbg("[act] как ввод: " .. cmd)
@@ -401,7 +530,11 @@ end
 function Bot.on_msdp_room()
   local r = msdp and msdp.ROOM
   if not r then return end
-  Bot.room.vnum = r.VNUM and tostring(r.VNUM) or Bot.room.vnum
+  local vnum = r.VNUM and tostring(r.VNUM) or nil
+  -- комната сменилась: значит движение всё-таки прошло — окно каста больше не
+  -- держим (иначе после каста бот «залипал» бы на castBusy в новой комнате)
+  if vnum and vnum ~= Bot.room.vnum then Bot.cast_reset() end
+  Bot.room.vnum = vnum or Bot.room.vnum
   Bot.room.name = r.NAME and tostring(r.NAME) or Bot.room.name
   Bot.room.area = r.AREA and tostring(r.AREA) or Bot.room.area
   Bot.room.exits = type(r.EXITS) == "table" and r.EXITS or Bot.room.exits
@@ -768,6 +901,14 @@ function Bot.on_battle_end()
   if Bot.config.lookAfterBattle and Bot.running() and not Bot.blind then
     Bot.send("look краткий")
   end
+  -- Бег к клетке входа (transit) могли прервать аггро: в бою сервер не двигает,
+  -- первая пачка MudMapper.goto_vnum потерялась. После боя догоняем вход.
+  if Bot.state == "transit" and not Bot.paused and
+     tostring(Bot.vnum()) ~= tostring(Bot.entryTarget) then
+    Bot.later(0.5, "перебег после боя", function()
+      Bot.transit_run("после боя")
+    end)
+  end
 end
 
 -- разбор строки промпта: "11533H 20747M 2298V 91.6636%X 465681C Вых:СВЮЗ> "
@@ -1093,6 +1234,9 @@ function Bot.on_text_line(line)
   -- «Вы замерли на месте, не в силах шевельнуться!» — это не отказ хода и не
   -- моб: BotWalk повторит движение, не расходуя лимит попыток
   if Bot.walk and Bot.walk.hold_line and Bot.walk.hold_line(line) then return end
+  -- каст/кулдаун («Вы произнесли магические слова …», «Вы не можете двигаться»):
+  -- персонаж занят, ходы откладываются (Bot.casting/Bot.busy), строка не моб
+  if Bot.cast_line(line) then return end
   -- ожидание сообщения (шаг trigger): сверяем строку, но дальше её тоже разбираем
   if Bot.walk and Bot.walk.trigger_line then Bot.walk.trigger_line(line) end
   -- ответ «обл» (экземпляры зон и таймеры репопа)
@@ -1105,6 +1249,9 @@ function Bot.on_text_line(line)
   if Bot.is_action_line(line) then Bot.fightNoiseAt = Bot.now() end
   -- агрессоры («… напал на вас»): в зоне-списке бьём их всегда
   Bot.safe("агрессор", Bot.aggro_scan, line)
+  -- моб не пускает пройти («… не пускает вас на север»): в transit запоминаем,
+  -- кого бить, чтобы после его смерти снова бежать к клетке входа
+  if Bot.is_block_move_line(line) then Bot.on_move_blocked() end
   -- цвет нужен только внутри блока комнаты (проза/мобы/предметы приходят там);
   -- цвет читаем по выделению строки, см. Bot.line_rgb
   local kind = "text"
@@ -2922,6 +3069,13 @@ function Bot.begin_zone(name)
       Bot.state = "transit"
       Bot.entryTarget = tostring(entry.vnum)
       Bot.deadline = Bot.now() + 300
+      Bot.transitReruns = 0
+      Bot.transitRerunAt = 0
+      Bot.transitBlock = nil
+      Bot.transitAttackPending = nil
+      Bot.transitFightRoom = nil
+      Bot.transitFightCount = 0
+      Bot.transitFightAt = 0
       MudMapper.goto_vnum(tonumber(entry.vnum) or entry.vnum, "куп 2")
       Bot.echo("<green>Бегу к клетке входа <cyan>" .. tostring(entry.vnum) ..
         "<green> (MudMapper, куп 2)")
@@ -2932,6 +3086,95 @@ function Bot.begin_zone(name)
     end
   end
   Bot.entry_begin()
+end
+
+-- Бег к клетке входа во время transit. Повторный вызов (например, после боя)
+-- догоняет маршрут, если аггро прервал спидвок: в бою сервер не двигает
+-- («Не получится! Вы сражаетесь за свою жизнь!»), и первая пачка команд
+-- MudMapper.goto_vnum теряется. Пересчитываем путь из текущей комнаты.
+-- reason — метка для лога; при reason cooldown не соблюдается (бой — не спам).
+function Bot.transit_run(reason)
+  if Bot.state ~= "transit" then return false end
+  if Bot.paused or Bot.in_battle() then return false end
+  local target = Bot.entryTarget
+  if not target then return false end
+  if tostring(Bot.vnum()) == tostring(target) then
+    Bot.entry_begin()
+    return true
+  end
+  if not (MudMapper and MudMapper.goto_vnum) then return false end
+  -- защита от частых повторов; «после боя» ждёт лишь минимальный зазор, чтобы
+  -- не задвоить бег, если тик уже пересчитал путь за мгновение до этого
+  local cd = tonumber(Bot.config.transitRerunCooldown) or 2
+  local gap = reason and math.min(cd, 0.6) or cd
+  if (Bot.transitRerunAt or 0) + gap > Bot.now() then
+    return false
+  end
+  local limit = tonumber(Bot.config.transitRetryLimit) or 30
+  if (Bot.transitReruns or 0) >= limit then
+    return Bot.fail("не добежал до клетки входа (повторов: " ..
+      tostring(Bot.transitReruns) .. ")")
+  end
+  Bot.transitReruns = (Bot.transitReruns or 0) + 1
+  Bot.transitRerunAt = Bot.now()
+  Bot.transitBlock = nil
+  Bot.transitAttackPending = nil
+  Bot.deadline = Bot.now() + 300   -- бой не должен «съедать» окно 300 с
+  Bot.lookPending = nil
+  MudMapper.goto_vnum(tonumber(target) or target, "куп 2")
+  Bot.warn("<orange>Снова бегу к клетке входа " .. tostring(target) ..
+    (reason and (" (" .. tostring(reason) .. ")") or ""))
+  if Bot.panelUpdate then Bot.panelUpdate() end
+  return true
+end
+
+-- transit-бой: не пускающий моб — бьём его (botkill), затем пробуем снова идти.
+-- Моб может умереть с одного удара и не завязать боя, поэтому здесь цикл
+-- «удар → пауза combatGrace → снова бег к входу»: путь свободен — едем, снова
+-- «не пускает» — приходит новая строка и бьём опять (в т.ч. следующего моба).
+-- true — ударили/ждём, false — бить нечего, надо бежать заново.
+function Bot.transit_fight()
+  if Bot.state ~= "transit" or Bot.paused then return true end
+  if Bot.in_battle() then return true end
+  if not Bot.transitBlock then return false end
+
+  local room = tostring(Bot.vnum())
+  if Bot.transitFightRoom ~= room then
+    Bot.transitFightRoom = room
+    Bot.transitFightCount = 0
+  end
+
+  -- троттлинг: не чаще раза в combatGrace (даём удару долететь)
+  local grace = tonumber(Bot.config.combatGrace) or 2
+  if (Bot.transitFightAt or 0) + grace > Bot.now() then return true end
+
+  -- фаза «удар»: заблокировали — бьём первого моба в комнате (он и преграждает)
+  if Bot.transitAttackPending then
+    local C = Bot.combat
+    local targets = (C and C.attackable and C.attackable()) or {}
+    local target = targets[1]
+    if target then
+      local limit = tonumber(Bot.config.transitFightLimit) or 6
+      if (Bot.transitFightCount or 0) >= limit then
+        Bot.fail("моб не пускает пройти, убить не удалось")
+        return true
+      end
+      Bot.transitFightCount = (Bot.transitFightCount or 0) + 1
+      Bot.transitFightAt = Bot.now()
+      Bot.transitAttackPending = false
+      local ok = C.attack(target)
+      if ok then
+        Bot.warn("<orange>Не пускают пройти — атакую")
+      end
+      return true
+    end
+    -- целей в комнате нет — нечего бить, пробуем бежать
+    Bot.transitAttackPending = false
+  end
+
+  -- фаза «бег»: удар сделан — пробуем идти; если снова заблокируют, придёт
+  -- «не пускает» и блок встанет заново
+  return false
 end
 
 -- «Для создания области зоны 'X' сложности +2 вы должны 10 раз выполнить
@@ -3005,6 +3248,11 @@ end
 function Bot.walk_begin()
   Bot.entryTarget = nil
   Bot.entryDeadline = 0
+  Bot.transitBlock = nil
+  Bot.transitAttackPending = nil
+  Bot.transitFightRoom = nil
+  Bot.transitFightCount = nil
+  Bot.transitFightAt = nil
   Bot.state = "walk"
   -- стартуем слепыми: отсчёт ожидания заново, иначе blindTimeout сработает сразу
   if Bot.blind then
@@ -3051,12 +3299,22 @@ function Bot.stop(reason)
   Bot.entryTarget = nil
   Bot.entryDeadline = 0
   Bot.entryDone = false
+  Bot.transitReruns = nil
+  Bot.transitRerunAt = nil
+  Bot.transitBlock = nil
+  Bot.transitAttackPending = nil
+  Bot.transitFightRoom = nil
+  Bot.transitFightCount = nil
+  Bot.transitFightAt = nil
   Bot.entry = nil
   Bot.jump = nil
   Bot.jumpCounts = nil
   Bot.circleDelete = nil
   Bot.hold = nil
   Bot.holdWarned = nil
+  Bot.cast_reset()
+  Bot.actAt = 0
+  Bot.actFrom = nil
   Bot.final_i = nil
   Bot.trigger = nil
   Bot.disarm_zone_triggers()
@@ -4000,6 +4258,37 @@ function Bot.aggro_scan(line)
   if not name then return false end
   Bot.aggroSeen = name
   return Bot.mark_aggro(name)
+end
+
+-- ===================== «не пускает пройти»: мобы-блокеры =====================
+-- «Магический голем не пускает вас на север.» — это ответ на НАШУ попытку хода,
+-- значит моб реально преграждает путь. В transit бьём первого моба в комнате
+-- и снова бежим к клетке входа.
+Bot.block_move_markers = {
+  " не пускает вас",
+  " не пропускает вас",
+  " не даёт вам пройти",
+  " не дает вам пройти",
+  " не позволяет вам пройти",
+}
+
+-- это строка-блокер? (ответ на нашу попытку хода — моб не пускает)
+function Bot.is_block_move_line(line)
+  local s = Bot.fold(Bot.trim(line or ""))
+  if #s < 8 then return false end
+  for _, marker in ipairs(Bot.block_move_markers) do
+    local at = s:find(Bot.fold(marker), 1, true)
+    if at and at > 1 then return true end
+  end
+  return false
+end
+
+-- нас не пускают: запоминаем, кого бить (реагируем только в transit)
+function Bot.on_move_blocked()
+  if Bot.state ~= "transit" then return false end
+  Bot.transitBlock = { at = Bot.now() }
+  Bot.transitAttackPending = true   -- заблокировали: сначала бьём, потом бежим
+  return true
 end
 
 -- ===================== «не бить»: мирные и квестовые существа =====================
@@ -5055,6 +5344,18 @@ function Bot.tick(generation)
     elseif Bot.deadline > 0 and Bot.now() > Bot.deadline then
       Bot.fail("не добежал до клетки входа")
       return
+    elseif not Bot.in_battle() and not Bot.paused then
+      if Bot.transitBlock then
+        -- моб не пускает пройти: бьём его; бить некого — догоняем вход
+        if not Bot.transit_fight() then
+          -- бежим заново; transit_run сам сбросит блок при успехе
+          Bot.transit_run(nil)
+        end
+      elseif not (MudMapper and MudMapper.walking) then
+        -- спидвок завершился (таймаут/обрыв), а мы всё ещё не на клетке входа
+        -- (аггро без боевого промпта, лаг, дверь): догоняем (cooldown + лимит)
+        Bot.transit_run(nil)
+      end
     end
   elseif Bot.state == "entry" then
     if Bot.entryDeadline > 0 and Bot.now() > Bot.entryDeadline then

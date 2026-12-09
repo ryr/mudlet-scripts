@@ -10,7 +10,7 @@
 #   make print-lua                 # показать Lua-код установки
 #
 # Проверка и диагностика:
-#   make test                      # стенд botHarness.lua без Mudlet
+#   make test                      # стенды botHarness.lua, reconnectHarness.lua, rebindHarness.lua без Mudlet
 #   make lua CMD='print(getProfileName())'   # Lua в живом профиле (MCP)
 #   make list                      # список скриптов
 #   make zones                     # список зон в bot/zones/
@@ -35,7 +35,7 @@ help:
 	@echo "  make dry-run [PROFILE=<имя>]   план установки без изменений"
 	@echo "  make uninstall [PROFILE=<имя>] отключить бота"
 	@echo "  make print-lua                 показать Lua-код установки"
-	@echo "  make test                      стенд botHarness.lua (без Mudlet)"
+	@echo "  make test                      стенды botHarness.lua, reconnectHarness.lua, rebindHarness.lua (без Mudlet)"
 	@echo "  make lua CMD='<код>'           выполнить Lua в живом профиле (MCP)"
 	@echo "  make list                      список скриптов"
 	@echo "  make zones                     список зон в bot/zones/"
@@ -59,6 +59,8 @@ print-lua:
 
 test:
 	lua bot/tests/botHarness.lua
+	lua tests/reconnectHarness.lua
+	lua tests/rebindHarness.lua
 
 lua:
 	$(MCP) $(PROFILE_ARG) $(CMD)
@@ -71,4 +73,4 @@ list:
 	@ls -1 bot/botCore.lua bot/botWalk.lua bot/botCombat.lua bot/botPanel.lua bot/mapperEchoFix.lua bot/aliases/*.lua bot/zones/*.lua
 	@echo ""
 	@echo "Остальные скрипты (ставятся вручную, инструкция в шапке файла):"
-	@ls -1 antibot.lua mapper.lua mapperLabel.lua sendClear.lua groupEquipmentLook.lua init.lua autoAttack.lua autoAttackCaster.lua aliases/mudMapperPathfinder.lua aliases/mudMapperDt.lua aliases/caster/rotation.lua triggers/caster/*.lua
+	@ls -1 antibot.lua mapper.lua mapperLabel.lua sendClear.lua groupEquipmentLook.lua init.lua autoAttack.lua autoAttackCaster.lua aliases/mudMapperPathfinder.lua aliases/mudMapperDt.lua aliases/caster/rotation.lua triggers/caster/*.lua triggers/reconnect.lua triggers/rebind.lua

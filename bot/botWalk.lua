@@ -95,6 +95,9 @@ function W.begin()
   Bot.trigger = nil
   Bot.hold = nil
   Bot.holdWarned = nil
+  Bot.cast_reset()
+  Bot.actAt = 0
+  Bot.actFrom = nil
   Bot.final_i = nil
   W.resync()
   Bot.dbg("[walk] старт с шага " .. tostring(Bot.i) .. " из " ..
@@ -118,6 +121,10 @@ function W.pulse()
   end
   -- ослепли: комнату не видно — ходы не шлём (ждём «Вы прозрели!»)
   if Bot.blind then return end
+  -- Замер/каст НЕ тормозит маршрут здесь: ход всё равно отправляется, а
+  -- W.move/W.timeout/W.blocked решают, повторять его или ждать (иначе бот
+  -- завис бы навсегда: «замер» снимается только сменой комнаты, а её без хода
+  -- не будет). Перед ходом во время каста очередь снимается «очистить».
   -- kill отправлен, ждём боевой промпт — шаг не двигаем
   if Bot.combat and Bot.combat.pending and Bot.combat.pending() then return end
   if Bot.rest_tick() then return end
@@ -166,6 +173,10 @@ function W.pulse()
       Bot.i = Bot.i + 1
       Bot.dbg("[act] " .. step.cmd)
       Bot.run_action(step.cmd)
+      -- действие могло сменить комнату (портал) — сервер выполняет его из
+      -- очереди, поэтому следующий ход ждёт «осадку» (см. W.move, cmdRoomWait)
+      Bot.actAt = Bot.now()
+      Bot.actFrom = Bot.vnum()
       Bot.act_wait = true
       if Bot.config.waitAfterAct > 0 then Bot.wait(Bot.config.waitAfterAct) end
       if Bot.waiting() or Bot.in_battle() or Bot.paused then return end
@@ -329,6 +340,24 @@ function W.move(step, retry)
   -- предпроверка по msdp.ROOM.EXITS: выход есть? ведёт туда, куда ждём?
   local expect_room = step.room and tostring(step.room) or nil
   local short = Bot.dir_short_of(step.dir)
+
+  -- Действие (портал «войти», «отодвинуть гонг») сервер выполняет из очереди:
+  -- комната ещё не сменилась, и нужного выхода пока нет. Не шлём заведомо
+  -- невалидный ход (он ушёл бы из старой комнаты) — ждём смену комнаты в
+  -- пределах cmdRoomWait, потом идём как обычно.
+  if short and Bot.actAt > 0 and Bot.actFrom and
+    tostring(Bot.vnum()) == tostring(Bot.actFrom) and
+    Bot.now() - Bot.actAt < (tonumber(Bot.config.cmdRoomWait) or 2) and
+    Bot.exit_table() and not Bot.exit_vnum(short) then
+    if not retry then
+      Bot.dbg("[act] ждём комнату после действия: выхода «" ..
+        tostring(step.dir) .. "» в " .. tostring(Bot.vnum()) .. " пока нет")
+    end
+    Bot.expect, Bot.awaiting = nil, false
+    Bot.deadline = 0
+    return Bot.later(0.3, "ждём комнату после действия", W.pulse)
+  end
+
   if short and Bot.exit_table() then
     local target = Bot.exit_vnum(short)
     if not target then
@@ -374,6 +403,22 @@ function W.move(step, retry)
 
   Bot.recover.step = Bot.i
   Bot.sentDir = step.dir
+
+  -- Каст/кулдаун (2 с): ход, отправленный в это окно, встанет в очередь за
+  -- заклинанием — ack опоздает, бот начнёт повторять ход и размножит команды.
+  -- Снимаем очередь «очистить» (заодно отменяет ещё не выполненные касты, в т.ч.
+  -- автоцепочку профиля) и идём сразу. Очистка недоступна (антибот/dry) —
+  -- откладываем ход до конца окна, как в бою.
+  if Bot.casting() then
+    if not (Bot.config.clearWhenBusy and Bot.clear_queue("перед ходом: " .. tostring(step.dir))) then
+      Bot.dbg("[move] каст — ход «" .. tostring(step.dir) .. "» отложен до конца окна")
+      Bot.expect, Bot.awaiting = nil, false
+      Bot.deadline = 0
+      return
+    end
+    Bot.cast_reset()
+  end
+
   if expect_room then
     Bot.expect = expect_room
     Bot.awaiting = false
@@ -411,6 +456,9 @@ function W.on_room(vnum)
   if changed then
     Bot.lastRoomVnum = vnum
     Bot.doorAttempts = 0
+    -- действие (портал/гонг) отработало: ждать «осадку» комнаты больше не нужно
+    Bot.actAt = 0
+    Bot.actFrom = nil
     -- бой принадлежал комнате, из которой ушли: свежий блок выставит заново
     Bot.set_room_fight(false)
     if Bot.hold then
@@ -534,6 +582,27 @@ function W.map_sync()
   return tostring(getRoomHashByID(map.currentRoom)) == tostring(Bot.vnum())
 end
 
+-- карта отстала от msdp.ROOM.VNUM (портал, телепорт, чужой спидвок): если
+-- комната с нашим VNUM на карте есть — ставим маркер на неё и центрируем,
+-- как это делает MudMapper.sync_position. Тогда recovery снова построит путь.
+-- Комнаты нет на карте (транзитная клетка портала, маппинг выключен) — false:
+-- звать маппер бессмысленно, решение принимает W.recover.
+function W.map_realign()
+  local vnum = Bot.vnum()
+  if vnum == "" or type(getRoomIDbyHash) ~= "function" then return false end
+  local id = getRoomIDbyHash(tostring(vnum))
+  if not (id and id > 0) then return false end
+  if type(raiseEvent) ~= "function" then return false end
+  if not pcall(raiseEvent, "sysManualLocationSetEvent", id) then return false end
+  if type(centerview) == "function" then pcall(centerview, id) end
+  if W.map_sync() then
+    Bot.warn("<orange>Карта отстала от комнаты " .. tostring(vnum) ..
+      " — поставил маркер на неё")
+    return true
+  end
+  return false
+end
+
 -- путь по карте к комнате vnum (generic_mapper)
 function W.path_to(vnum)
   if not (map and getPath and getRoomIDbyHash and map.currentRoom) then return nil end
@@ -545,7 +614,7 @@ function W.path_to(vnum)
     Bot.dbg("[recover] карта не синхронна: currentRoom=" .. tostring(map.currentRoom) ..
       " hash=" .. tostring(getRoomHashByID(map.currentRoom)) ..
       " vnum=" .. tostring(Bot.vnum()))
-    return nil, "desync"
+    if not W.map_realign() then return nil, "desync" end
   end
   getPath(map.currentRoom, id)
   if not speedWalkDir or #speedWalkDir == 0 then return nil end
@@ -575,6 +644,21 @@ function W.recover(target)
 
   local dirs, reason = W.path_to(target)
   if not dirs then
+    -- Карта не знает нашу комнату (транзитная клетка портала, маппинг выключен),
+    -- но маршрут всё равно объясняет выход: если msdp подтверждает, что ход
+    -- текущего шага ведёт в его комнату — идём дальше без recovery. Иначе бот
+    -- вставал на ровном месте: «карта стоит на 166055, а вы в 166080».
+    local step = Bot.route and Bot.route.steps[Bot.i]
+    local short = step and step.dir and Bot.dir_short_of(step.dir)
+    if short and step.room and Bot.exit_table() and
+      tostring(Bot.exit_vnum(short) or "") == tostring(step.room) then
+      Bot.warn("<orange>Карта не знает комнату " .. tostring(Bot.vnum()) ..
+        " — иду по маршруту без recovery (шаг " .. tostring(Bot.i) .. ")")
+      Bot.expect, Bot.awaiting = nil, false
+      Bot.deadline = 0
+      Bot.walk_repair = nil
+      return Bot.later(0.2, "пульс", W.pulse)
+    end
     if reason == "desync" then
       return Bot.fail("карта стоит на " .. tostring(getRoomHashByID(map.currentRoom)) ..
         ", а вы в " .. tostring(Bot.vnum()) ..
@@ -678,12 +762,12 @@ function W.blocked(kind, door)
     end
   end
 
-  -- замер: сервер может ответить и обычным отказом хода; это не повод
+  -- замер/каст: сервер может ответить и обычным отказом хода; это не повод
   -- расходовать лимит — повторяем, пока персонаж не освободится
-  if Bot.hold and step and step.dir then
+  if Bot.busy() and step and step.dir then
     Bot.deadline = 0
     return Bot.later(Bot.config.holdRetryDelay or 1.0, "замер", function()
-      if Bot.state == "walk" and Bot.hold and Bot.route and
+      if Bot.state == "walk" and Bot.busy() and Bot.route and
         Bot.route.steps[Bot.i] == step then
         W.move(step, true)
       end
@@ -749,6 +833,26 @@ function W.timeout()
         end
       end)
     end
+  end
+
+  -- Каст/кулдаун: ход стоял в очереди за заклинанием, поэтому ack опоздал.
+  -- Не повторяем ход вслепую (в очереди появилась бы ещё одна команда) и не
+  -- тратим попытку: снимаем очередь «очистить» и повторяем ход один раз.
+  -- Если очистка недоступна (антибот/dry) — просто продлеваем окно ожидания:
+  -- ход уже в очереди, сервер выполнит его, когда каст закончится.
+  if Bot.casting() then
+    local rep = Bot.walk_repair
+    local step = Bot.route and Bot.route.steps[Bot.i]
+    local dir = rep and rep.last or (step and step.dir)
+    Bot.deadline = 0
+    if Bot.config.clearOnMoveRetry and dir and
+      Bot.clear_queue("повтор хода: " .. tostring(dir)) then
+      Bot.cast_reset()
+      Bot.expect, Bot.awaiting = nil, false
+      return Bot.later(Bot.config.doorRetryDelay or 0.4, "повтор хода", W.pulse)
+    end
+    Bot.deadline = Bot.now() + (tonumber(Bot.config.castBusy) or 2)
+    return
   end
 
   local rep = Bot.walk_repair

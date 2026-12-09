@@ -147,9 +147,11 @@ function moveCursorEnd() end
 
 -- MudMapper: бег к клетке входа (то, что делает «гмуть», но по VNUM и с «куп 2»)
 local mudGoto = nil
+local mudGotoCount = 0
 MudMapper = {
   goto_vnum = function(vnum, portal)
     mudGoto = { vnum = tostring(vnum), portal = portal }
+    mudGotoCount = mudGotoCount + 1
   end,
 }
 
@@ -810,11 +812,27 @@ Bot.entry, Bot.entryTryDiff, Bot.entryTried = nil, nil, nil
 -- ===== 7e. действия из маршрута — как ввод из командной строки =====
 expanded = {}
 sent = {}
+Bot.cast_reset()
 check(Bot.run_action("оов шкаф") == true, "действие: отправлено")
 check(expanded[#expanded] == "оов шкаф",
   "действие раскрывается через expandAlias (получено: " ..
   tostring(expanded[#expanded]) .. ")")
-check(#sent == 0, "действие не уходит напрямую в send")
+check(#sent == 0,
+  "без каста действие не чистит очередь (не отменяет «взя все»)")
+-- в кулдауне каста действие сначала снимает очередь
+Bot.castUntil = NOW + 2
+sent = {}
+Bot.run_action("оов шкаф")
+check(sent[1] == "очистить", "перед действием в каст уходит «очистить» (получено: " ..
+  tostring(sent[1]) .. ")")
+check(Bot.casting() == false, "после очистки окно каста сброшено")
+Bot.config.clearBeforeAction = false
+Bot.castUntil = NOW + 2
+sent = {}
+Bot.run_action("оов шкаф")
+check(#sent == 0, "clearBeforeAction=false — очередь не чистим")
+Bot.config.clearBeforeAction = true
+Bot.cast_reset()
 Bot.config.expandActions = false
 expanded = {}
 sent = {}
@@ -1807,6 +1825,160 @@ sent = {}
 Bot.begin_zone("plain")
 check(Bot.state == "walk", "маршрут без entry: сразу проход")
 
+-- повторный бег к клетке входа после боя: аггро прерывает спидвок transit,
+-- в бою сервер не двигает — после боя догоняем клетку входа заново
+Bot.zones["фрегат"] = nil
+msdp.ROOM = { VNUM = 500000, NAME = "Склад", EXITS = {} }
+Bot.on_msdp_room()
+Bot.paused, Bot.battle = false, false
+Bot.lookPending = nil
+mudGoto, mudGotoCount = nil, 0
+sent = {}
+Bot.begin_zone("фрегат")
+check(Bot.state == "transit" and mudGotoCount == 1,
+  "transit: первый бег к клетке входа (бегов " .. tostring(mudGotoCount) .. ")")
+prompt(BATTLE)
+check(Bot.battle == true, "transit: начался бой")
+advance(0.6)
+check(mudGotoCount == 1, "transit: пока бой идёт, повторно не бежим (бегов " ..
+  tostring(mudGotoCount) .. ")")
+prompt(PEACE)
+advance(0.6)
+check(mudGotoCount == 2 and Bot.state == "transit",
+  "transit: после боя снова бежим к клетке входа (бегов " ..
+  tostring(mudGotoCount) .. ", state=" .. tostring(Bot.state) .. ")")
+-- прибытие на клетку входа всё равно стартует создание экземпляра
+msdp.ROOM = { VNUM = 100051, NAME = "Корабельный причал", EXITS = {} }
+Bot.on_msdp_room()
+check(Bot.state == "entry", "transit: долетели до входа — создаём экземпляр")
+Bot.state = "idle"
+Bot.battle = false
+Bot.lookPending = nil
+Bot.transitReruns = nil
+Bot.transitRerunAt = nil
+Bot.entryTarget = nil
+
+-- моб, который не пускает пройти: transit атакует его, после смерти бежит снова
+Bot.zones["фрегат"] = nil
+msdp.ROOM = { VNUM = 500000, NAME = "Склад", EXITS = {} }
+Bot.on_msdp_room()
+Bot.paused, Bot.battle = false, false
+Bot.lookPending = nil
+Bot.transitBlock = nil
+Bot.transitFightRoom = nil
+Bot.transitFightCount = 0
+Bot.transitFightAt = 0
+Bot.combat.attacked = false
+Bot.combat.skipRoom = nil
+mudGoto, mudGotoCount = nil, 0
+sent = {}
+Bot.begin_zone("фрегат")
+check(Bot.state == "transit" and mudGotoCount == 1, "blocker: бег к клетке входа")
+Bot.mobs = { "Магический голем преграждает вам дорогу на север." }
+Bot.playerInRoom = false
+local blockline = "Магический голем не пускает вас на север."
+check(Bot.is_block_move_line(blockline), "blocker: распознали строку «не пускает»")
+Bot.on_move_blocked()
+check(Bot.transitBlock ~= nil, "blocker: запомнили, что не пускают")
+Bot.tick(Bot.gen)
+check(sent[#sent] == "clear:" .. attack_cmd,
+  "blocker: transit атакует (получено " .. tostring(sent[#sent]) .. ")")
+check(Bot.transitFightCount == 1, "blocker: попытка боя посчитана")
+prompt(BATTLE)
+prompt(PEACE)
+advance(0.6)
+check(mudGotoCount == 2 and Bot.state == "transit",
+  "blocker: после смерти снова бежим к входу (бегов " .. tostring(mudGotoCount) ..
+  ", state=" .. tostring(Bot.state) .. ")")
+Bot.state = "idle"
+Bot.battle = false
+Bot.lookPending = nil
+Bot.transitBlock = nil
+Bot.transitFightRoom = nil
+Bot.transitFightCount = nil
+Bot.transitFightAt = nil
+Bot.entryTarget = nil
+Bot.mobs = {}
+
+-- блокер умирает с одного удара без боя: бьём один раз, затем пробуем бежать
+Bot.zones["фрегат"] = nil
+msdp.ROOM = { VNUM = 500000, NAME = "Склад", EXITS = {} }
+Bot.on_msdp_room()
+Bot.paused, Bot.battle = false, false
+Bot.lookPending = nil
+Bot.transitBlock = nil
+Bot.transitAttackPending = nil
+Bot.transitFightRoom = nil
+Bot.transitFightCount = 0
+Bot.transitFightAt = 0
+Bot.combat.attacked = false
+Bot.combat.skipRoom = nil
+mudGoto, mudGotoCount = nil, 0
+sent = {}
+Bot.begin_zone("фрегат")
+Bot.mobs = { "Магический голем преграждает вам дорогу на север." }
+Bot.playerInRoom = false
+Bot.on_move_blocked()
+Bot.transitFightAt = 0   -- окно троттлинга истекло
+Bot.tick(Bot.gen)
+check(sent[#sent] == "clear:" .. attack_cmd, "golem: атакуем блокера (" ..
+  tostring(sent[#sent]) .. ")")
+check(Bot.transitFightCount == 1, "golem: удар посчитан")
+check(Bot.transitAttackPending == false, "golem: после удара переходим к бегу")
+-- голем умер без боя; окно grace истекло — пробуем бежать, а не бить повторно
+Bot.transitFightAt = 0
+Bot.mobs = {}
+Bot.tick(Bot.gen)
+check(mudGotoCount == 2 and Bot.state == "transit",
+  "golem: после удара снова бежим к входу (бегов " .. tostring(mudGotoCount) ..
+  ", state=" .. tostring(Bot.state) .. ")")
+Bot.state = "idle"
+Bot.battle = false
+Bot.lookPending = nil
+Bot.transitBlock = nil
+Bot.transitAttackPending = nil
+Bot.transitFightRoom = nil
+Bot.transitFightCount = nil
+Bot.transitFightAt = nil
+Bot.entryTarget = nil
+Bot.mobs = {}
+
+-- блокер: имя в «не пускает» не совпадает со строкой комнаты
+-- («Ободранный пес» ↔ «Жалкого вида пес …») — всё равно бьём первого моба
+Bot.zones["фрегат"] = nil
+msdp.ROOM = { VNUM = 500000, NAME = "Склад", EXITS = {} }
+Bot.on_msdp_room()
+Bot.paused, Bot.battle = false, false
+Bot.lookPending = nil
+Bot.transitBlock = nil
+Bot.transitAttackPending = nil
+Bot.transitFightRoom = nil
+Bot.transitFightCount = 0
+Bot.transitFightAt = 0
+Bot.combat.attacked = false
+Bot.combat.skipRoom = nil
+mudGoto, mudGotoCount = nil, 0
+sent = {}
+Bot.begin_zone("фрегат")
+Bot.mobs = { "Жалкого вида пес с облезшей шерстью рычит на вас." }
+Bot.playerInRoom = false
+Bot.on_move_blocked()
+Bot.transitFightAt = 0
+Bot.tick(Bot.gen)
+check(sent[#sent] == "clear:" .. attack_cmd,
+  "dog: атакуем первого моба (имя в «не пускает» иное) (" .. tostring(sent[#sent]) .. ")")
+check(Bot.transitFightCount == 1, "dog: удар посчитан")
+Bot.state = "idle"
+Bot.battle = false
+Bot.lookPending = nil
+Bot.transitBlock = nil
+Bot.transitAttackPending = nil
+Bot.transitFightRoom = nil
+Bot.transitFightCount = nil
+Bot.transitFightAt = nil
+Bot.entryTarget = nil
+Bot.mobs = {}
+
 -- ===== 24. два типа зон: all/list, цели, агрессоры, миграция «не бить» =====
 Bot.state = "idle"
 Bot.record_reset()
@@ -2387,6 +2559,236 @@ check(sent[#sent] == "запад" and Bot.doorAttempts == 5 and
 Bot.walk_repair = nil
 Bot.hold, Bot.holdWarned = nil, nil
 Bot.state, Bot.route, Bot.i = "idle", nil, 0
+
+-- ===== 31b. каст и очередь команд =====
+-- «Вы произнесли магические слова …» — персонаж занят кулдауном (2 с)
+timers = {}
+antiBotLastSent = 0
+Bot.state, Bot.paused = "idle", false
+Bot.cast_reset()
+Bot.block.open, Bot.segment.lines, Bot.mobs = false, {}, {}
+Bot.room.vnum = "500"
+msdp.ROOM = { VNUM = "500", NAME = "Зал", EXITS = {} }
+Bot.on_text_line("Вы произнесли магические слова 'оковы тьмы'...")
+check(Bot.casting() == true and Bot.busy() == true,
+  "каст: строка успеха включает занятость")
+check(#Bot.segment.lines == 0 and #Bot.mobs == 0,
+  "каст: строка не попала в содержимое комнаты")
+advance(2.5)
+check(Bot.casting() == false, "каст: окно закрылось по castBusy")
+
+-- отказ «занят» продлевает окно, пока каст ещё идёт
+Bot.castUntil = NOW + 0.5
+Bot.on_text_line("Вы не можете двигаться!")
+check(Bot.casting() == true and Bot.castUntil > NOW + 1,
+  "каст: отказ «занят» продлевает окно")
+Bot.cast_reset()
+
+-- ход во время каста: снимаем очередь «очистить» и идём сразу
+timers = {}
+Bot.state, Bot.paused = "walk", false
+Bot.route = { steps = { { dir = "запад", room = 305 } } }
+Bot.i, Bot.expect, Bot.awaiting = 1, nil, false
+Bot.deadline, Bot.waitUntil = 0, 0
+Bot.walk_repair, Bot.hold, Bot.blind = nil, nil, false
+Bot.battle, Bot.mobs = false, {}
+Bot.lastRoomVnum, Bot.room.vnum = "304", "304"
+Bot.doorAttempts = 0
+Bot.recover = { step = 0, count = 0, fails = 0 }
+Bot.hp, Bot.hpMax = 1000, 1000
+Bot.config.clearWhenBusy, Bot.config.clearOnMoveRetry = true, true
+Bot.config.restBelow, Bot.config.lowHpPercent = 0, 0
+msdp.ROOM = { VNUM = "304", NAME = "Паутина", EXITS = { w = 305 } }
+Bot.castUntil = NOW + 2
+sent = {}
+Bot.walk.move(Bot.route.steps[1])
+check(sent[1] == "очистить" and sent[2] == "запад",
+  "каст: перед ходом очередь снимается «очистить» (получено: " ..
+  tostring(sent[1]) .. ", " .. tostring(sent[2]) .. ")")
+check(Bot.casting() == false and Bot.expect == "305",
+  "каст: окно сброшено, ход ушёл в комнату 305")
+
+-- очистка недоступна (антибот) — ход отложен, дубля нет
+Bot.castUntil = NOW + 2
+antiBotLastSent = 1
+sent = {}
+Bot.expect, Bot.awaiting, Bot.deadline = nil, false, 0
+Bot.walk.move(Bot.route.steps[1])
+check(#sent == 0 and Bot.expect == nil and Bot.deadline == 0,
+  "каст: без очистки ход отложен до конца окна")
+antiBotLastSent = 0
+Bot.cast_reset()
+
+-- таймаут во время каста: попытка не тратится, ход не дублируется
+timers = {}
+Bot.state = "walk"
+Bot.expect, Bot.awaiting, Bot.deadline = "305", false, 0
+Bot.doorAttempts = 0
+Bot.castUntil = NOW + 2
+sent = {}
+Bot.walk.timeout()
+check(sent[1] == "очистить" and #sent == 1,
+  "каст: таймаут снимает очередь и не повторяет ход сразу")
+check(Bot.doorAttempts == 0, "каст: таймаут не израсходовал попытку")
+advance(0.5)
+check(sent[#sent] == "запад",
+  "каст: после «очистить» ход повторён (получено: " .. tostring(sent[#sent]) .. ")")
+
+-- отказ хода во время каста — не расходуем лимит
+timers = {}
+Bot.castUntil = NOW + 2
+Bot.expect = nil
+sent = {}
+Bot.on_blocked_move("направление")
+check(Bot.doorAttempts == 0 and Bot.state == "walk",
+  "каст: отказ хода не расходует попытку")
+Bot.cast_reset()
+advance(1.5)
+
+-- после действия (портал «войти») ход ждёт смену комнаты, а не уходит вслепую
+timers = {}
+Bot.state, Bot.paused = "walk", false
+Bot.route = { steps = {
+  { cmd = "войти", room = 166055 },
+  { dir = "восток", room = 166002 },
+} }
+Bot.i = 2
+Bot.expect, Bot.awaiting = nil, false
+Bot.deadline, Bot.waitUntil = 0, 0
+Bot.walk_repair, Bot.hold, Bot.blind = nil, nil, false
+Bot.battle, Bot.mobs = false, {}
+Bot.doorAttempts = 0
+Bot.recover = { step = 0, count = 0, fails = 0 }
+Bot.config.cmdRoomWait = 2
+Bot.room.vnum, Bot.lastRoomVnum = "166055", "166055"
+Bot.actAt, Bot.actFrom = NOW, "166055"
+msdp.ROOM = { VNUM = "166055", NAME = "Портальные врата", EXITS = { w = 166054 } }
+sent = {}
+Bot.walk.move(Bot.route.steps[2])
+check(#sent == 0 and Bot.expect == nil,
+  "действие: ход не уходит, пока комната не сменилась (портал в очереди)")
+
+msdp.ROOM = { VNUM = "166080", NAME = "У лазуритовой башни", EXITS = { e = 166002 } }
+Bot.on_msdp_room()
+advance(0.5)
+check(sent[#sent] == "восток" and Bot.expect == "166002",
+  "действие: после смены комнаты ход уходит в нужную комнату (получено: " ..
+  tostring(sent[#sent]) .. ")")
+
+Bot.state, Bot.route, Bot.i = "idle", nil, 0
+Bot.expect, Bot.awaiting, Bot.deadline = nil, false, 0
+Bot.actAt, Bot.actFrom = 0, nil
+Bot.config.cmdRoomWait = 2.0
+
+-- ===== 31c. рассинхрон карты: выравнивание и маршрут без recovery =====
+-- карта отстала, но комната с нашим VNUM на карте есть — ставим маркер
+local real_getId, real_getHash = getRoomIDbyHash, getRoomHashByID
+local real_raise, real_center, real_path = raiseEvent, centerview, getPath
+local real_map = map
+local hash_of = { [111] = "100", [222] = "305" }
+map = { currentRoom = 111 }
+getRoomHashByID = function(id) return hash_of[id] or "" end
+getRoomIDbyHash = function(h)
+  if h == "305" then return 222 end
+  if h == "100" then return 111 end
+  return -1
+end
+raiseEvent = function(name, id)
+  if name == "sysManualLocationSetEvent" then map.currentRoom = id end
+end
+centerview = function() end
+getPath = function() speedWalkDir = { "запад" } end
+Bot.room.vnum = "305"
+msdp.ROOM = { VNUM = "305", NAME = "Цель", EXITS = {} }
+local realign_dirs, realign_reason = Bot.walk.path_to("305")
+check(realign_reason == nil and realign_dirs and realign_dirs[1] == "запад",
+  "desync: карта выровнена по VNUM, путь построен")
+check(hash_of[map.currentRoom] == "305", "desync: маркер карты на нашей комнате")
+
+-- комнаты на карте нет (транзит портала), но msdp подтверждает выход шага —
+-- идём по маршруту, а не падаем «карта стоит на 166055, а вы в 166080»
+timers = {}
+Bot.state, Bot.paused = "walk", false
+Bot.route = { steps = { { dir = "восток", room = "166002" } } }
+Bot.i = 1
+Bot.expect, Bot.awaiting, Bot.deadline = nil, false, 0
+Bot.walk_repair, Bot.hold, Bot.blind = nil, nil, false
+Bot.battle, Bot.mobs = false, {}
+Bot.doorAttempts = 0
+Bot.hp, Bot.hpMax = 1000, 1000
+Bot.recover = { step = 0, count = 0, fails = 0 }
+Bot.cast_reset()
+Bot.room.vnum = "166080"
+msdp.ROOM = { VNUM = "166080", NAME = "У лазуритовой башни", EXITS = { e = 166002 } }
+map = { currentRoom = 111 }
+getRoomHashByID = function() return "166055" end
+getRoomIDbyHash = function() return -1 end
+raiseEvent = nil
+centerview = nil
+sent = {}
+Bot.walk.recover("166002")
+check(Bot.state == "walk" and Bot.lastFail == "",
+  "desync: без карты маршрут объясняет выход — бот не остановлен")
+advance(0.5)
+check(sent[#sent] == "восток", "desync: пошли по маршруту без recovery")
+
+Bot.state, Bot.route, Bot.i = "idle", nil, 0
+Bot.expect, Bot.awaiting, Bot.deadline = nil, false, 0
+getRoomIDbyHash, getRoomHashByID = real_getId, real_getHash
+raiseEvent, centerview, getPath, map = real_raise, real_center, real_path, real_map
+Bot.lastFail = ""
+
+-- ===== 31d. автоцепочка кастов (nextFrag) =====
+local nf_file = io.open(BASE .. "../triggers/caster/nextFrag.lua", "rb")
+if not nf_file then
+  fail("nextFrag: файл не найден")
+else
+  local nf_src = nf_file:read("*a")
+  nf_file:close()
+  local loader = loadstring or load
+  local nf_chunk, nf_err = loader(nf_src, "=nextFrag")
+  if not nf_chunk then
+    fail("nextFrag: не компилируется: " .. tostring(nf_err))
+  else
+    local real_rotator, real_assist = spellRotator, auto_assist
+    spellRotator = { hasKey = function() return true end, next = function() end }
+    auto_assist = true
+    matches = { spell = "оковы тьмы" }
+    Bot.zone, Bot.mobs = nil, {}
+
+    Bot.state, Bot.battle = "walk", false
+    Bot.roomFight = nil
+    sent = {}
+    nf_chunk()
+    check(#sent == 0, "nextFrag: на ходу вне боя цепочка не кастует")
+
+    -- бой в комнате идёт (группа): бот не ходит, цепочка работает
+    Bot.state, Bot.battle, Bot.roomFight = "walk", false, { at = NOW }
+    Bot.config.groupFightWait = true
+    Bot.config.groupFightRequireGroup = false
+    Bot.mobs = { "Скелет воин стоит здесь." }
+    sent = {}
+    nf_chunk()
+    check(sent[#sent] == "колд доминирование",
+      "nextFrag: бой в комнате — цепочка продолжается")
+    Bot.roomFight = nil
+
+    Bot.state, Bot.battle = "idle", true
+    Bot.mobs = { "Скелет воин стоит здесь." }
+    sent = {}
+    nf_chunk()
+    check(sent[#sent] == "колд доминирование",
+      "nextFrag: в бою цепочка продолжается (получено: " .. tostring(sent[#sent]) .. ")")
+
+    Bot.state, Bot.battle, Bot.mobs = "idle", false, {}
+    sent = {}
+    nf_chunk()
+    check(#sent == 0, "nextFrag: без боя и без целей каст в пустоту не идёт")
+
+    Bot.state = "idle"
+    spellRotator, auto_assist = real_rotator, real_assist
+  end
+end
 
 -- ===== 32. ход, отложенный из-за боя, не оставляет expect =====
 timers = {}
