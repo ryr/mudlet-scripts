@@ -1,0 +1,6 @@
+-- regex: ^тт$
+-- command: колд оковы.тьмы
+-- name: оковы тьмы
+-- group: spells
+-- order: 9
+-- active: yes

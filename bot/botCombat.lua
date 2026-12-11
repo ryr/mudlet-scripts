@@ -1,13 +1,14 @@
--- Создайте скрипт:
--- name: BotCombat
--- body:
+-- name: botCombat
+-- group: (root)
+-- order: 3
+-- active: yes
 -- =====================================================================
 -- BotCombat — бой на клетке: атака мобов ПО НОМЕРУ (botkill)
 -- =====================================================================
 -- Существа в комнате нумеруются по порядку входа: я №1, дальше согрупники,
 -- петы, и только потом мобы, которые были здесь до нас. Поэтому первый
 -- «до-наш» моб — group_count + pet_count + 1: ровно это считает getTargets()
--- в autoAttack.lua, и ровно это делает алиас botkill
+-- в autoAttack.lua, и ровно это отправляет режим атаки «botkill»
 -- (sendWithClear(getAttack())).
 --
 -- Значит, имена мобов боту не нужны. Он решает только одно: есть ли в
@@ -32,12 +33,13 @@ Bot.combat = Bot.combat or {}
 local C = Bot.combat
 
 -- существа комнаты: { index, line, name, player }
--- name = строка как есть (по ней не бьём: цель считается номером через botkill)
+-- name = строка как есть (по ней не бьём: цель считается номером через botkill).
+-- player — «свой» из sowvar.assist_who (Bot.is_protected); флаг «в комнате игрок»
+-- ставит BotCore при разборе блока (Bot.playerInRoom), здесь его не трогаем.
 function C.creatures()
   local out = {}
   for i, line in ipairs(Bot.mobs or {}) do
     local player = (Bot.is_protected and Bot.is_protected(line)) and true or false
-    if player then Bot.playerInRoom = true end
     out[#out + 1] = { index = i, line = line, name = line, player = player }
   end
   return out

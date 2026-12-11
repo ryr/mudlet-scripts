@@ -1,0 +1,6 @@
+-- regex: ^бб$
+-- command: колд оковы.безмолвия
+-- name: оковы безмолвия
+-- group: spells
+-- order: 5
+-- active: yes

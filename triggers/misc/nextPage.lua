@@ -1,0 +1,6 @@
+-- exact: [<Enter> - показать следующую страницу, <к> - закончить показ]
+-- command: ;
+-- name: nextPage
+-- group: misc
+-- order: 22
+-- active: yes

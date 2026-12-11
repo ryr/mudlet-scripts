@@ -1,12 +1,14 @@
--- Стенд: заглушки Mudlet API + прогон тела триггера triggers/reconnect.lua.
+-- Стенд: заглушки Mudlet API + прогон тела триггера triggers/misc/reconnect.lua.
 -- Нужен только Lua 5.1+ (проверяются тайминги, а не Mudlet):
 --   lua tests/reconnectHarness.lua
 -- Возвращает 0 при успехе; при ошибке печатает FAIL и выходит с кодом 1.
 
 local HERE = (arg and arg[0] or ""):match("^(.*)[/\\][^/\\]*$") or "."
-local BODY_PATH = HERE .. "/../triggers/reconnect.lua"
+local BODY_PATH = HERE .. "/../triggers/misc/reconnect.lua"
 
 local NOW = 1000
+sowvar = {}
+sow = {}
 local timers, nextTimerId = {}, 1
 local sent, reconnects, output, alerts = {}, {}, {}, {}
 local hostConnected = true
@@ -77,20 +79,28 @@ local function reset()
   timers, nextTimerId = {}, 1
   sent, reconnects, output, alerts = {}, {}, {}, {}
   hostConnected = true
-  promptWatchdog = nil
+  sowvar.promptWatchdog = nil
 end
 
--- ===== 1. штатная шкала 20 с -> send("") -> 5 с -> reconnect() =====
+-- ===== 1. штатная шкала: idle -> send("") -> probe -> reconnect() =====
+-- Умолчания не дублируем: их выставляет само тело триггера (клиент может их
+-- менять, тогда стенд не должен ломаться).
 reset()
 prompt()
-advance(19.9)
-check(#sent == 0, "19.9 с тишины: ничего не отправлено")
+local IDLE, PROBE = sowvar.promptWatchdog.idle, sowvar.promptWatchdog.probe
+io.write(string.format("умолчания из тела: idle = %s, probe = %s\n",
+  tostring(IDLE), tostring(PROBE)))
+
+advance(IDLE - 0.1)
+check(#sent == 0, string.format("%.1f с тишины: ничего не отправлено", IDLE - 0.1))
 advance(0.2)
-check(#sent == 1 and sent[1] == "", "20.1 с тишины: одна пустая строка send(\"\")")
-advance(4.8)
-check(#reconnects == 0, "24.9 с: реконнекта ещё нет (ждём 5 с на ответ)")
+check(#sent == 1 and sent[1] == "",
+  string.format("%.1f с тишины: одна пустая строка send(\"\")", IDLE + 0.1))
+advance(PROBE - 0.2)
+check(#reconnects == 0, string.format("%.1f с: реконнекта ещё нет (ждём %s с на ответ)",
+  IDLE + PROBE - 0.1, tostring(PROBE)))
 advance(0.2)
-check(#reconnects == 1, "25.1 с: реконнект вызван один раз")
+check(#reconnects == 1, string.format("%.1f с: реконнект вызван один раз", IDLE + PROBE + 0.1))
 
 -- ===== 2. без промптов реконнект не повторяется =====
 advance(120)
@@ -99,52 +109,52 @@ check(#reconnects == 1 and #sent == 1,
 
 -- ===== 3. промпт после реконнекта снова заряжает сторожа =====
 prompt()
-advance(20.1)
+advance(IDLE + 0.1)
 check(#sent == 2, "промпт после реконнекта снова зарядил сторожа")
 
 -- ===== 4. ответ на пустую строку отменяет реконнект =====
 reset()
 prompt()
-advance(20.1)
+advance(IDLE + 0.1)
 check(#sent == 1, "проверка: пустая строка ушла")
 prompt()
-advance(5.1)
+advance(PROBE + 0.1)
 check(#reconnects == 0, "сервер ответил промптом на пустую строку: реконнекта нет")
-advance(15.0)
+advance(IDLE - PROBE)
 check(#sent == 2, "после ответа таймер заряжен заново")
 
 -- ===== 5. выключатель enabled =====
 reset()
 prompt()
-promptWatchdog.enabled = false
+sowvar.promptWatchdog.enabled = false
 prompt()
-advance(60)
+advance(IDLE + PROBE + 10)
 check(#sent == 0 and #reconnects == 0, "enabled = false: сторож молчит")
-promptWatchdog.enabled = true
+sowvar.promptWatchdog.enabled = true
 prompt()
-advance(20.1)
+advance(IDLE + 0.1)
 check(#sent == 1, "enabled = true: сторож снова работает")
 
 -- ===== 6. профиль не подключён =====
 reset()
 hostConnected = false
 prompt()
-advance(60)
+advance(IDLE + PROBE + 10)
 check(#sent == 0 and #reconnects == 0, "нет связи: ни send, ни reconnect")
 
 -- ===== 7. связь упала между send("") и реконнектом =====
 reset()
 prompt()
-advance(20.1)
+advance(IDLE + 0.1)
 check(#sent == 1, "проверка: пустая строка ушла")
 hostConnected = false
-advance(5.1)
+advance(PROBE + 0.1)
 check(#reconnects == 0, "связь уже упала: reconnect() не зовём — это дело Mudlet")
 
 -- ===== 8. свои тайминги =====
 reset()
 prompt()
-promptWatchdog.idle, promptWatchdog.probe = 3, 1
+sowvar.promptWatchdog.idle, sowvar.promptWatchdog.probe = 3, 1
 prompt()
 advance(3.1)
 check(#sent == 1, "idle = 3: пустая строка через 3 с")
@@ -157,22 +167,22 @@ prompt()
 local okKill = pcall(killTimer, 99999)
 check(okKill, "killTimer с несуществующим id не падает")
 -- Mudlet сносит temp-таймеры вместе с Lua-состоянием, глобальная таблица пропадает
-promptWatchdog = nil
+sowvar.promptWatchdog = nil
 timers = {}
 prompt()
-advance(20.1)
+advance(IDLE + 0.1)
 check(#sent == 1, "после перезагрузки профиля сторож заряжается с нуля")
 
 -- ===== 10. вывод в консоль =====
 reset()
 prompt()
-advance(25.2)
+advance(IDLE + PROBE + 0.2)
 check(#output >= 2, "verbose: срабатывания пишутся в консоль")
 reset()
 prompt()
-promptWatchdog.verbose = false
+sowvar.promptWatchdog.verbose = false
 prompt()
-advance(25.2)
+advance(IDLE + PROBE + 0.2)
 check(#output == 0, "verbose = false: консоль молчит")
 check(#sent == 1 and #reconnects == 1,
   "verbose = false: сторож при этом работает (пустая строка + реконнект)")

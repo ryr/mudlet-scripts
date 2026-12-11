@@ -1,0 +1,6 @@
+-- exact: Руны охранного свитка вспыхнули ослепляющим светом и окружили вас!
+-- command: перевяз
+-- name: autoRecall
+-- group: misc
+-- order: 14
+-- active: yes

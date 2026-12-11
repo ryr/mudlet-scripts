@@ -1,0 +1,6 @@
+-- exact: Enter Charset:
+-- command: 3
+-- name: charset
+-- group: autoEnter
+-- order: 1
+-- active: yes

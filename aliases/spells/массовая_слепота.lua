@@ -1,0 +1,6 @@
+-- regex: ^мс$
+-- command: колд массовая.слепота
+-- name: массовая слепота
+-- group: spells
+-- order: 7
+-- active: yes

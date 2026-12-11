@@ -31,14 +31,18 @@ function decho(t) io.write(t) end
 function echo(t) io.write(t) end
 function send(cmd) sent[#sent + 1] = cmd end
 
--- боевая часть профиля: бот жмёт алиас botkill (sendWithClear(getAttack())),
+-- боевая часть профиля: удар по номеру делает сам бот (sow.getAttack() + sow.sendWithClear()),
 -- а номер цели профиль считает от group_count/pet_count
 local expanded = {}
 local attack_cmd = "колд доминирование"
-local alias_known = { botkill = true, ["бой"] = true }
-group_count, pet_count = 1, 0
-function getAttack() return attack_cmd end
-function sendWithClear(cmd)
+local alias_known = { ["бой"] = true }
+sowvar = {}
+sow = {}
+sowvar.group_count, sowvar.pet_count = 1, 0
+-- профильный триггер статусной строки (triggers/misc/prompt.lua) держит in_fight/target
+sowvar.is_fighting, sowvar.target = false, ""
+function sow.getAttack() return attack_cmd end
+function sow.sendWithClear(cmd)
   if cmd == nil or cmd == "" then return end
   sent[#sent + 1] = "clear:" .. tostring(cmd)
 end
@@ -48,12 +52,6 @@ function exists(name, kind)
 end
 function expandAlias(name)
   expanded[#expanded + 1] = name
-  if name == "botkill" then
-    local cmd = getAttack()
-    Bot = Bot or {}
-    Bot._attackSent = (cmd ~= nil and cmd ~= "")
-    if Bot._attackSent then sendWithClear(cmd) end
-  end
 end
 function tempTimer(sec, fn)
   local id = nextId; nextId = nextId + 1
@@ -148,7 +146,7 @@ function moveCursorEnd() end
 -- MudMapper: бег к клетке входа (то, что делает «гмуть», но по VNUM и с «куп 2»)
 local mudGoto = nil
 local mudGotoCount = 0
-MudMapper = {
+sow.MudMapper = {
   goto_vnum = function(vnum, portal)
     mudGoto = { vnum = tostring(vnum), portal = portal }
     mudGotoCount = mudGotoCount + 1
@@ -181,8 +179,26 @@ check(Bot.config.mobSource == "color", "по умолчанию мобы тол�
 check(Bot.config.doorRetryLimit == 5, "двери: лимит повторов по умолчанию 5")
 
 -- ===== помощники имитации вывода сервера =====
+-- Профильный триггер статусной строки (triggers/misc/prompt.lua) выставляет
+-- in_fight и target (пробелы заменены точками). В Mudlet он постоянный, поэтому
+-- движок матчит его раньше временного ^(.+)$ бота. В стенде его тело повторяем
+-- сами — иначе бой не увидит ни бот, ни nextFrag.
+local function fake_prompt_trigger(line)
+  local head = line:match("^(.-)%s*Вых:") or ""
+  local target, count = nil, 0
+  for name in head:gmatch("%[([^:]+):[^%]]+%]") do
+    count = count + 1
+    target = name
+  end
+  -- как в prompt.lua: цель есть только когда в промпте две скобки ([я:хп] [цель:хп])
+  if count < 2 then target = nil end
+  sowvar.is_fighting = target ~= nil
+  if target then sowvar.target = target:gsub(" ", ".") end
+end
+
 local function feed(line)
   currentLine = line
+  if Bot.is_prompt_line(line) then fake_prompt_trigger(line) end
   Bot.on_text_line()
 end
 
@@ -198,18 +214,26 @@ local BATTLE = "450H 100M 300V 91.6636%X 465681C [Варвар:450] [Равни�
 local PEACE_LOW = "400H 100M 300V 91.6636%X 465681C Вых:св> "
 
 local function prompt(line)
+  fake_prompt_trigger(line)
   currentLine = line
   Bot.on_prompt(line)
 end
 
--- ===== 0. разбор промпта =====
+-- ===== 0. разбор промпта и состояние боя =====
+-- сам бой бот не разбирает: in_fight/target ставит профильный триггер
+fake_prompt_trigger(BATTLE)
 local p = Bot.parse_prompt(BATTLE)
-check(p.battle == true and p.target == "Равнинный тролль", "промпт: бой и цель")
+check(p.battle == true and p.target == "Равнинный тролль",
+  "промпт: бой и цель из in_fight/target (точки → пробелы)")
 check(p.hp == 450 and p.mp == 100 and p.mv == 300, "промпт: HP/MP/MV")
 check(p.exits == "св", "промпт: выходы")
+fake_prompt_trigger(PEACE)
 local p2 = Bot.parse_prompt(PEACE)
-check(p2.battle == false and p2.target == "", "промпт: мирный без цели")
-local p3 = Bot.parse_prompt("556H 205M 160V 672MX 1309C [Варвар:100]-[Гоблин:20] [тролль:36] Ч12 Вых:сю> ")
+check(p2.battle == false and p2.target == "",
+  "промпт: мирный без цели (старый target не берётся)")
+local VICTIM = "556H 205M 160V 672MX 1309C [Варвар:100]-[Гоблин:20] [тролль:36] Ч12 Вых:сю> "
+fake_prompt_trigger(VICTIM)
+local p3 = Bot.parse_prompt(VICTIM)
 check(p3.battle == true and p3.target == "тролль", "промпт: жертва в скобках и Ч12")
 
 -- ===== 1. блок комнаты и запись маршрута =====
@@ -296,10 +320,8 @@ prompt(PEACE)
 check(Bot.i == 2, "шаг сдвинут после ack")
 check(#Bot.mobs == 1, "после промпта блок закрыт, цель одна")
 advance(0.5)
-check(expanded[#expanded] == "botkill", "на клетке атака через алиас botkill (получено: " ..
-  tostring(expanded[#expanded]) .. ")")
 check(sent[#sent] == "clear:" .. attack_cmd,
-  "алиас ушёл через sendWithClear (получено: " .. tostring(sent[#sent]) .. ")")
+  "на клетке атака ушла через sow.sendWithClear (получено: " .. tostring(sent[#sent]) .. ")")
 
 prompt(BATTLE)
 check(Bot.battle == true, "бой начался (боевой промпт)")
@@ -482,12 +504,12 @@ Bot.instanceQuery = nil
 Bot.command("круг", "стоп")
 
 -- ===== 6. анти-бот и пауза =====
-antiBotLastSent = 5
+sowvar.antiBotLastSent = 5
 sent = {}
 Bot.paused = false
 Bot.send("север")
 check(#sent == 0 and Bot.paused == true, "анти-бот ставит бота на паузу")
-antiBotLastSent = 0
+sowvar.antiBotLastSent = 0
 Bot.command("пауза", "0")
 check(Bot.paused == false, "пауза снимается")
 
@@ -508,12 +530,12 @@ Bot.lastFail = ""
 msdp.ROOM = { VNUM = 300, NAME = "Дверь", EXITS = {} }
 Bot.on_msdp_room()
 map.currentRoom = 300
-dir = nil
+sowvar.dir = nil
 sent = {}
 Bot.walk.pulse()
 check(sent[#sent] == "север", "дверь: ход отправлен")
-check(dir == "север", "дверь: профильному триггеру выставлена dir = «север» (получено " ..
-  tostring(dir) .. ")")
+check(sowvar.dir == "север", "дверь: профильному триггеру выставлена sowvar.dir = «север» (получено " ..
+  tostring(sowvar.dir) .. ")")
 Bot.on_blocked_move("дверь", "деревянную дверь")
 check(#sent == 1, "дверь: своих команд открытия не шлём — это делает триггер профиля")
 check(Bot.doorAttempts == 1, "дверь: одна попытка повтора")
@@ -683,7 +705,7 @@ Bot.combat.skipRoom = nil
 Bot.combat.attempts = 0
 Bot.combat.engagedAt = 0
 Bot.combat.target = nil
-group_count, pet_count = 1, 0
+sowvar.group_count, sowvar.pet_count = 1, 0
 expanded = {}
 Bot.on_attack_refused()
 check(Bot.noAttack["400"] ~= nil and
@@ -842,10 +864,10 @@ check(#expanded == 0 and sent[#sent] == "оов шкаф",
 Bot.config.expandActions = true
 expanded = {}
 sent = {}
-dir = nil
+sowvar.dir = nil
 Bot.run_action("север")
 check(#expanded == 0 and sent[#sent] == "север", "ход алиасом не раскрывается")
-check(dir == "север", "ход по-прежнему выставляет dir для триггера двери")
+check(sowvar.dir == "север", "ход по-прежнему выставляет sowvar.dir для триггера двери")
 
 -- шаг-действие в маршруте идёт через run_action
 Bot.route = { steps = { { cmd = "оов шкаф", room = 700 } } }
@@ -1227,19 +1249,19 @@ check(Bot.record.drops >= 1, "потерянный ход посчитан")
 
 -- ===== 15. способ атаки: по умолчанию botkill, меняется .бот атака =====
 Bot.attack = Bot.attack_default()
-check(Bot.attack.mode == "botkill" and Bot.attack.alias == "botkill",
-  "атака по умолчанию — botkill")
+check(Bot.attack.mode == "botkill" and Bot.attack.alias == nil,
+  "атака по умолчанию — botkill, без алиаса")
 
 -- номер цели: я №1, дальше согрупники и петы
-group_count, pet_count = 1, 0
+sowvar.group_count, sowvar.pet_count = 1, 0
 check(Bot.target_number(1) == 2, "один в комнате: первый моб — №2 (получено " ..
   tostring(Bot.target_number(1)) .. ")")
-group_count, pet_count = 14, 0
+sowvar.group_count, sowvar.pet_count = 14, 0
 check(Bot.target_number(1) == 15, "группа 14: первый моб — №15")
 check(Bot.target_number(3) == 17, "третий моб — №17")
-group_count, pet_count = 14, 2
+sowvar.group_count, sowvar.pet_count = 14, 2
 check(Bot.target_number(1) == 17, "петы тоже сдвигают номер (14+2+1)")
-group_count, pet_count = 1, 0
+sowvar.group_count, sowvar.pet_count = 1, 0
 
 -- режим command: шаблон с %n
 Bot.command("атака", "команда kill %n")
@@ -1258,12 +1280,12 @@ check(Bot.attack_do() == true, "атака command отправлена")
 check(sent[#sent] == "clear:kill 2", "шаблон подставил номер (получено " ..
   tostring(sent[#sent]) .. ")")
 
-group_count = 13
+sowvar.group_count = 13
 sent = {}
 Bot.attack_do()
 check(sent[#sent] == "clear:kill 14", "в группе 13 номер цели — 14 (получено " ..
   tostring(sent[#sent]) .. ")")
-group_count = 1
+sowvar.group_count = 1
 
 Bot.attack = Bot.attack_default()
 Bot.load_attack()
@@ -1298,7 +1320,7 @@ Bot.command("атака", "lua это не lua")
 check(Bot.attack.code == bad_code, "некомпилируемый код отклонён")
 
 -- алиас сообщил, что ничего не отправил (пустой getAttack/антибот)
-Bot.attack = Bot.attack_default()
+Bot.attack = { mode = "alias", alias = "бой" }
 local real_expand = expandAlias
 expandAlias = function(name)
   expanded[#expanded + 1] = name
@@ -1309,11 +1331,11 @@ expandAlias = real_expand
 
 -- антибот: атаку не отправляем и ставим паузу
 Bot.attack = Bot.attack_default()
-antiBotLastSent = 5
+sowvar.antiBotLastSent = 5
 expanded = {}
 check(Bot.attack_do() == false, "антибот: атака не отправлена")
 check(Bot.paused == true and #expanded == 0, "антибот: бот на паузе, алиас не звали")
-antiBotLastSent = 0
+sowvar.antiBotLastSent = 0
 Bot.paused = false
 
 -- пауза бота: атаку не отправляем
@@ -1324,19 +1346,21 @@ Bot.paused = false
 
 -- .бот бить — ручная атака текущим способом
 Bot.mobs = { "Равнинный тролль стоит тут." }
-assist_who = nil
+sowvar.assist_who = nil
 Bot.playerInRoom = false
 expanded = {}
+sent = {}
 check(Bot.combat.manual() == true, "бить: атака отправлена")
-check(expanded[#expanded] == "botkill", "бить: зовёт настроенный способ атаки")
+check(sent[#sent] == "clear:" .. attack_cmd,
+  "бить: удар ушёл через sow.sendWithClear (получено: " .. tostring(sent[#sent]) .. ")")
 Bot.mobs = {}
 
 -- сброс к дефолту
 Bot.command("атака", "сброс")
-check(Bot.attack.mode == "botkill" and Bot.attack.alias == "botkill", "сброс на botkill")
+check(Bot.attack.mode == "botkill" and Bot.attack.alias == nil, "сброс на botkill")
 Bot.attack = Bot.attack_default()
 Bot.load_attack()
-check(Bot.attack.mode == "botkill" and Bot.attack.alias == "botkill",
+check(Bot.attack.mode == "botkill" and Bot.attack.alias == nil,
   "дефолт перечитан из файла")
 
 -- ===== 16. .бот цель: имена, игроки и номера для боя =====
@@ -1344,7 +1368,7 @@ Bot.zone = nil
 Bot.mobs = { "Равнинный тролль стоит тут.", "Маленький зайчик щиплет здесь травку." }
 Bot.loreCache = {}
 Bot.attack = Bot.attack_default()
-group_count, pet_count = 1, 0
+sowvar.group_count, sowvar.pet_count = 1, 0
 local out = {}
 local real_echo = Bot.echo
 local function capture(fn)
@@ -1370,7 +1394,7 @@ check(has("№3") and has("Маленький зайчик щиплет здес
   "цель: второй моб — строка как есть, №3")
 
 -- игроки — короткое имя (до глагола), мобы — строка с суффиксами
-assist_who = { ["Мералион"] = "Мералион" }
+sowvar.assist_who = { ["Мералион"] = "Мералион" }
 Bot.mobs = {
   "Фаэри Мералион летает здесь. (невидим)",
   "Стражник стоит здесь. ...огненный щит",
@@ -1380,13 +1404,13 @@ check(has("игроки (не бьются)") and has("Фаэри Мералио
 check(not has("Фаэри Мералион летает"), "цель: у игрока нет хвоста действия")
 check(has("№3") and has("Стражник стоит здесь. ...огненный щит"),
   "цель: моб показан как есть, с суффиксом (игрок в комнате занимает своё место)")
-assist_who = nil
+sowvar.assist_who = nil
 
-group_count = 13
+sowvar.group_count = 13
 capture(function() Bot.command("цель", "") end)
 check(has("group_count 13"), "цель: group_count берётся из профиля")
 check(has("№14"), "цель: в группе 13 первый моб — №14")
-group_count, pet_count = 1, 0
+sowvar.group_count, sowvar.pet_count = 1, 0
 
 -- ===== 17. источник мобов: только красные строки =====
 Bot.config.mobSource = "color"
@@ -1469,7 +1493,7 @@ check(Bot.looks_like_mob("Вы находитесь в главном холле
   "строка «Вы …» — не моб")
 
 -- ===== 19. игроки того же цвета, что мобы: только assist_who =====
-assist_who = { ["Вася"] = "Вася" }
+sowvar.assist_who = { ["Вася"] = "Вася" }
 check(Bot.is_protected("Вася стоит тут.") == true, "is_protected по assist_who")
 check(Bot.is_protected("Землекоп занят тут своей работой.") == false, "моб не защищён")
 
@@ -1498,10 +1522,10 @@ check(Bot.combat.should_fight() == true, "в комнате есть моб — 
 
 capture(function() Bot.command("цель", "") end)
 check(has("игроки (не бьются)") and has("Вася"), "цель: игрок в разделе «не бьются»")
-assist_who = nil
+sowvar.assist_who = nil
 
 -- ===== 20. assist_who: свои (группа и петы) не бьются =====
-assist_who = { ["Мералион"] = "Мералион", ["Элсэри"] = "Элсэри" }
+sowvar.assist_who = { ["Мералион"] = "Мералион", ["Элсэри"] = "Элсэри" }
 check(Bot.assist_contains("Фаэри Мералион летает здесь.") == true,
   "assist: имя как отдельное слово")
 check(Bot.assist_contains("Мералиончик летает здесь.") == false,
@@ -1524,7 +1548,7 @@ check(#assist_mobs == 1 and assist_mobs[1].name == "Землекоп занят 
 check(#Bot.combat.players() == 1, "assist: свой — игрок")
 
 -- в группе бой разрешён: согрупники пропускаются по group_count
-group_count = 14
+sowvar.group_count = 14
 Bot.playerInRoom = false
 Bot.block.open = true
 Bot.block.lines = {}
@@ -1541,8 +1565,8 @@ check(Bot.target_number(1) == 15, "первый моб в группе 14 — �
 Bot.config.skipFightWithPlayer = true
 check(Bot.combat.should_fight() == false, "skipFightWithPlayer=true блокирует бой")
 Bot.config.skipFightWithPlayer = false
-group_count = 1
-assist_who = nil
+sowvar.group_count = 1
+sowvar.assist_who = nil
 
 -- ===== 21. цвет строки: моб/предмет/проза (getTextFormat → {r,g,b}) =====
 check(Bot.color_kind(255, 0, 0) == "mob", "цвет: чистый красный — моб")
@@ -1631,7 +1655,8 @@ Bot.commit_packet()
 check(#Bot.mobs == 1 and Bot.mobs[1] == "Безликая душа блуждает царством мертвых.",
   "цвет: строка-продолжение «...» не цель")
 
--- промпт приходит как обычная строка и обновляет HP/бой (prompt-триггер не нужен)
+-- промпт приходит как обычная строка: HP/MV обновляются из неё, а бой — из
+-- глобалов профильного триггера статусной строки (см. fake_prompt_trigger)
 Bot.mobs = {}
 Bot.battle = false
 feed("1234H 567M 890V 50.0000%X 1000C Вых:СЮ> ")
@@ -1641,7 +1666,7 @@ check(Bot.battle == true and Bot.target == "Равнинный тролль", "�
 check(#Bot.mobs == 0, "строка промпта не попала в мобы")
 
 -- ===== 22. тронный зал: игрок в «сражается с …», конец блока =====
-assist_who = { ["Съезо"] = "Съезо", ["Мряка"] = "Мряка" }
+sowvar.assist_who = { ["Съезо"] = "Съезо", ["Мряка"] = "Мряка" }
 check(Bot.line_head("Личный телохранитель короля стоит здесь, сражается с Съезо!")
   == "Личный телохранитель короля", "line_head: имя до глагола")
 check(Bot.is_protected("Личный телохранитель короля стоит здесь, сражается с Съезо!") == false,
@@ -1677,7 +1702,7 @@ check(#throne_mobs == 2 and
   throne_mobs[2].name == "Рохмар Каменный Кулак стоит здесь, сражается с Съезо!",
   "тронный зал: мобы без игроков")
 check(#Bot.combat.players() == 1, "тронный зал: игрок Съезо распознан")
-assist_who = nil
+sowvar.assist_who = nil
 Bot.set_room_fight(false)   -- в блоке были «сражается …»: состояние комнаты сбрасываем
 
 -- ===== 23. вход в зону: «обл и», клетка входа, «гг !обл созда» =====
@@ -2022,7 +2047,7 @@ check(#Bot.combat.mobs() == 1, "aggro: агрессор бьётся и в ре�
 check(Bot.aggro_scan("Вы ударили противника.") == false, "aggro: «Вы …» не агрессор")
 
 -- номер цели: не-цель впереди занимает своё место в комнате
-group_count, pet_count = 1, 0
+sowvar.group_count, sowvar.pet_count = 1, 0
 Bot.attack = Bot.attack_default()
 Bot.combat.attempts, Bot.combat.engagedAt, Bot.combat.skipRoom = 0, 0, nil
 Bot.mobs = { "Равнинный тролль стоит тут.", "Пещерная тварь стоит здесь." }
@@ -2279,8 +2304,8 @@ Bot.instanceQuery = nil
 check(Bot.instance_probe_line("Ваши экземпляры зон:") == true,
   "обл: блок открыт")
 Bot.instance_probe_line(" Статус  Номер  Название    Лидер      Репоп  Таймер")
-Bot.instance_probe_line(" активен  138   Муравейник  Барг         60   1 минута 29 секунд")
-Bot.instance_probe_line(" активен  466   Хельхейм    Элронг      180   удалите вручную")
+Bot.instance_probe_line(" активен  138   Муравейник  Игрок        60   1 минута 29 секунд")
+Bot.instance_probe_line(" активен  466   Хельхейм    Другой      180   удалите вручную")
 Bot.instance_probe_line("Использование:")
 local mi = Bot.instances["муравейник"]
 check(mi ~= nil, "обл: Муравейник разобран")
@@ -2300,7 +2325,7 @@ Bot.zones["башня_магов"] = nil
 sent = {}
 Bot.instanceQuery = nil
 Bot.paused = false
-antiBotLastSent = 0
+sowvar.antiBotLastSent = 0
 Bot.command("обл", "")
 check(sent[#sent] == "обл" and Bot.instanceQuery == "show", "обл: команда отправлена")
 Bot.instanceQuery = nil
@@ -2311,7 +2336,7 @@ local realBegin = Bot.begin_zone
 Bot.begin_zone = function(z) started = z end
 Bot.state = "idle"
 Bot.paused = false
-antiBotLastSent = 0
+sowvar.antiBotLastSent = 0
 Bot.instanceQuery = nil
 Bot.loop = { list = { "муравейник", "тоннель_бесов" }, idx = 0, deleteAt = {} }
 Bot.instances = { ["муравейник"] = { seconds = 89, manual = false } }
@@ -2465,7 +2490,7 @@ check(#sent == 0 and Bot.instanceQuery == nil, "зоны: не отправля�
 
 sent = {}
 Bot.instanceQuery = nil
-antiBotLastSent = 0
+sowvar.antiBotLastSent = 0
 Bot.command("обл", "")
 check(sent[#sent] == "обл" and Bot.instanceQuery == "show",
   "обл: команда по-прежнему запрашивает экземпляры зон")
@@ -2563,7 +2588,7 @@ Bot.state, Bot.route, Bot.i = "idle", nil, 0
 -- ===== 31b. каст и очередь команд =====
 -- «Вы произнесли магические слова …» — персонаж занят кулдауном (2 с)
 timers = {}
-antiBotLastSent = 0
+sowvar.antiBotLastSent = 0
 Bot.state, Bot.paused = "idle", false
 Bot.cast_reset()
 Bot.block.open, Bot.segment.lines, Bot.mobs = false, {}, {}
@@ -2610,13 +2635,13 @@ check(Bot.casting() == false and Bot.expect == "305",
 
 -- очистка недоступна (антибот) — ход отложен, дубля нет
 Bot.castUntil = NOW + 2
-antiBotLastSent = 1
+sowvar.antiBotLastSent = 1
 sent = {}
 Bot.expect, Bot.awaiting, Bot.deadline = nil, false, 0
 Bot.walk.move(Bot.route.steps[1])
 check(#sent == 0 and Bot.expect == nil and Bot.deadline == 0,
   "каст: без очистки ход отложен до конца окна")
-antiBotLastSent = 0
+sowvar.antiBotLastSent = 0
 Bot.cast_reset()
 
 -- таймаут во время каста: попытка не тратится, ход не дублируется
@@ -2739,7 +2764,7 @@ raiseEvent, centerview, getPath, map = real_raise, real_center, real_path, real_
 Bot.lastFail = ""
 
 -- ===== 31d. автоцепочка кастов (nextFrag) =====
-local nf_file = io.open(BASE .. "../triggers/caster/nextFrag.lua", "rb")
+local nf_file = io.open(BASE .. "../triggers/caster/rotation/nextFrag.lua", "rb")
 if not nf_file then
   fail("nextFrag: файл не найден")
 else
@@ -2750,13 +2775,15 @@ else
   if not nf_chunk then
     fail("nextFrag: не компилируется: " .. tostring(nf_err))
   else
-    local real_rotator, real_assist = spellRotator, auto_assist
-    spellRotator = { hasKey = function() return true end, next = function() end }
-    auto_assist = true
+    local real_caster, real_assist = sow.caster, sowvar.auto_assist
+    sow.caster = { rotator = { hasKey = function() return true end, next = function() end } }
+    sowvar.auto_assist = true
     matches = { spell = "оковы тьмы" }
     Bot.zone, Bot.mobs = nil, {}
 
-    Bot.state, Bot.battle = "walk", false
+    -- nextFrag читает глобальный in_fight (его ставит триггер статусной строки),
+    -- поэтому в стенде выставляем и его, а Bot.battle — для контекста остальных тестов
+    Bot.state, Bot.battle, sowvar.is_fighting = "walk", false, false
     Bot.roomFight = nil
     sent = {}
     nf_chunk()
@@ -2764,6 +2791,7 @@ else
 
     -- бой в комнате идёт (группа): бот не ходит, цепочка работает
     Bot.state, Bot.battle, Bot.roomFight = "walk", false, { at = NOW }
+    sowvar.is_fighting = true
     Bot.config.groupFightWait = true
     Bot.config.groupFightRequireGroup = false
     Bot.mobs = { "Скелет воин стоит здесь." }
@@ -2773,7 +2801,7 @@ else
       "nextFrag: бой в комнате — цепочка продолжается")
     Bot.roomFight = nil
 
-    Bot.state, Bot.battle = "idle", true
+    Bot.state, Bot.battle, sowvar.is_fighting = "idle", true, true
     Bot.mobs = { "Скелет воин стоит здесь." }
     sent = {}
     nf_chunk()
@@ -2781,12 +2809,13 @@ else
       "nextFrag: в бою цепочка продолжается (получено: " .. tostring(sent[#sent]) .. ")")
 
     Bot.state, Bot.battle, Bot.mobs = "idle", false, {}
+    sowvar.is_fighting = false
     sent = {}
     nf_chunk()
     check(#sent == 0, "nextFrag: без боя и без целей каст в пустоту не идёт")
 
     Bot.state = "idle"
-    spellRotator, auto_assist = real_rotator, real_assist
+    sow.caster, sowvar.auto_assist = real_caster, real_assist
   end
 end
 
@@ -2957,7 +2986,7 @@ Bot.route, Bot.zone = tz, "trigzone"
 Bot.state, Bot.paused = "walk", false
 Bot.hp, Bot.hpMax = 1000, 1000
 Bot.config.dry = false
-antiBotLastSent = 0
+sowvar.antiBotLastSent = 0
 msdp.ROOM = { VNUM = 302050, NAME = "Кольца", EXITS = {} }
 Bot.arm_zone_triggers()
 check(#Bot.zoneTriggers == 4, "триггеры: поставлены (получено " ..
@@ -3079,7 +3108,7 @@ local function arm_localzone()
   Bot.state, Bot.paused = "walk", false
   Bot.hp, Bot.hpMax = 1000, 1000
   Bot.config.dry = false
-  antiBotLastSent = 0
+  sowvar.antiBotLastSent = 0
   msdp.ROOM = { VNUM = 302050, NAME = "Кольца", EXITS = {} }
   Bot.arm_zone_triggers()
 end
@@ -3235,8 +3264,8 @@ local oldFight = {
   attack = Bot.attack,
 }
 timers = {}
-assist_who = nil
-group_count, pet_count = "15", 0    -- как в живом профиле: строкой
+sowvar.assist_who = nil
+sowvar.group_count, sowvar.pet_count = "15", 0    -- как в живом профиле: строкой
 Bot.config.mobSource = "text"
 Bot.config.groupFightWait, Bot.config.groupFightAny = true, true
 Bot.config.groupFightProbe, Bot.config.groupFightIdle = 10, 5
@@ -3342,9 +3371,8 @@ Bot.set_room_fight(true)
 sent = {}
 expanded = {}
 Bot.walk.pulse()
-check(expanded[#expanded] == "botkill",
-  "вход в клетку в бою: botkill всё равно отправлен (получено: " ..
-  tostring(expanded[#expanded]) .. ")")
+check(sent[#sent] == "clear:" .. attack_cmd,
+  "вход в клетку в бою: удар всё равно отправлен (получено: " .. tostring(sent[#sent]) .. ")")
 
 -- смена комнаты сбрасывает ожидание боя
 Bot.state, Bot.i, Bot.expect, Bot.awaiting = "walk", 2, nil, false
@@ -3357,8 +3385,8 @@ check(Bot.roomFight == nil, "смена комнаты сбросила бой �
 Bot.state, Bot.route, Bot.i = "idle", nil, 0
 Bot.expect, Bot.awaiting, Bot.deadline, Bot.lookPending = nil, false, 0, nil
 Bot.set_room_fight(false)
-assist_who = nil
-group_count, pet_count = 1, 0
+sowvar.assist_who = nil
+sowvar.group_count, sowvar.pet_count = 1, 0
 Bot.config.mobSource = oldFight.mobSource
 Bot.config.groupFightWait, Bot.config.groupFightAny = oldFight.wait, oldFight.any
 Bot.config.groupFightProbe, Bot.config.groupFightIdle = oldFight.probe, oldFight.idle
@@ -3366,8 +3394,8 @@ Bot.config.groupFightTimeout = oldFight.timeout
 Bot.attack = oldFight.attack
 
 -- ===== 35. «в группе?»: group_count > 1 или свой игрок в комнате =====
-group_count, pet_count = 1, 0
-assist_who = nil
+sowvar.group_count, sowvar.pet_count = 1, 0
+sowvar.assist_who = nil
 Bot.state, Bot.paused = "walk", false
 Bot.zone = "testzone"
 Bot.route = { steps = { { dir = "восток", room = 102 } } }
@@ -3396,7 +3424,7 @@ check(Bot.room_fight_wait() == false, "соло: room_fight_wait() == false")
 -- свой игрок из assist_who в комнате — уже считаем «в группе»
 local oldMobSource35 = Bot.config.mobSource
 Bot.config.mobSource = "text"
-assist_who = { ["Тэйрос"] = "Тэйрос" }
+sowvar.assist_who = { ["Тэйрос"] = "Тэйрос" }
 Bot.i, Bot.expect, Bot.awaiting = 1, nil, false
 Bot.deadline, Bot.lookPending = 0, nil
 Bot.playerInRoom = false
@@ -3414,7 +3442,7 @@ check(#sent == 0, "свой в комнате: ход не отправлен (�
   tostring(sent[#sent]) .. ")")
 
 -- groupFightRequireGroup = false — ждём бой и соло
-assist_who = nil
+sowvar.assist_who = nil
 Bot.playerInRoom = false
 Bot.mobs = {}
 Bot.config.groupFightRequireGroup = false
@@ -3426,13 +3454,13 @@ Bot.walk.pulse()
 check(#sent == 0, "groupFightRequireGroup=false: соло тоже ждёт бой")
 
 -- nil group_count не ломает проверку
-group_count = nil
+sowvar.group_count = nil
 Bot.config.groupFightRequireGroup = true
 Bot.set_room_fight(false)
 check(Bot.in_group() == false, "group_count=nil: in_group() == false")
 
-group_count, pet_count = 1, 0
-assist_who = nil
+sowvar.group_count, sowvar.pet_count = 1, 0
+sowvar.assist_who = nil
 Bot.config.mobSource = oldMobSource35
 Bot.config.groupFightRequireGroup = true
 Bot.state, Bot.route, Bot.i = "idle", nil, 0
@@ -3442,8 +3470,8 @@ Bot.set_room_fight(false)
 
 -- ===== 36. слепота: ждём «Вы прозрели!», иначе пробуем снять =====
 timers = {}
-assist_who = nil
-group_count, pet_count = 1, 0
+sowvar.assist_who = nil
+sowvar.group_count, sowvar.pet_count = 1, 0
 Bot.state, Bot.paused = "walk", false
 Bot.zone = "testzone"
 Bot.route = { steps = { { dir = "север", room = 100 }, { dir = "восток", room = 102 } } }
@@ -3864,8 +3892,8 @@ Bot.expect, Bot.awaiting, Bot.deadline, Bot.lookPending = nil, false, 0, nil
 Bot.blind, Bot.blindAt, Bot.blindCureAt, Bot.blindWarned = false, 0, 0, nil
 Bot.playerInRoom = false
 Bot.set_room_fight(false)
-assist_who = nil
-group_count, pet_count = 1, 0
+sowvar.assist_who = nil
+sowvar.group_count, sowvar.pet_count = 1, 0
 
 io.write("\nИтог: ", errors == 0 and "все проверки пройдены" or (errors .. " ошибок"), "\n")
 os.exit(errors == 0 and 0 or 1)

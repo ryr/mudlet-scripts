@@ -1,0 +1,6 @@
+-- regex: ^оя$
+-- command: колд облако.яда
+-- name: облако яда
+-- group: spells
+-- order: 8
+-- active: yes

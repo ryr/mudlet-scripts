@@ -1,66 +1,100 @@
 # Makefile — mudlet-scripts
-# Обёртки для установки бота и запуска инструментов вместо прямых вызовов
-# python3 bot/tools/*.
+# Обёртки над инструментами репозитория (python3 tools/*, python3 bot/tools/*):
+# установка двух Mudlet-пакетов, синхронизация зон и проверки без клиента.
 
-# Установка бота (скрипты + алиасы + зоны bot/zones/):
-#   make install                   # в активный профиль Mudlet (без --profile)
+# Установка (нужен открытый профиль Mudlet с AI-доступом/MCP + заполненный .env):
+#   make install                   # оба пакета и зоны — в активный профиль
 #   make install PROFILE=sowmud.ru # в конкретный профиль
-#   make dry-run                   # план без изменений
-#   make uninstall                 # отключить бота
-#   make print-lua                 # показать Lua-код установки
+#   make install-package           # только пакет sow (scripts/, triggers/, aliases/)
+#   make install-bot               # только пакет sowbot (bot/) + зоны bot/zones/
+#   make sync-zones                # только маршруты зон в профиль
+#   make uninstall-package         # снять пакет sow
+#   make uninstall-bot             # снять пакет sowbot
+#   make dry-run                   # план: что будет собрано и синхронизировано
 #
-# Проверка и диагностика:
-#   make test                      # стенды botHarness.lua, reconnectHarness.lua, rebindHarness.lua без Mudlet
+# Сборка (без Mudlet):
+#   make package                   # build/sow.mpackage
+#   make package-vars              # он же + бутстрап таблицы sowvar (профиль без неё)
+#   make package-bot               # build/sowbot.mpackage
+#
+# Проверка:
+#   make test                      # стенды botHarness / reconnectHarness / rebindHarness
+#   make check                     # test + сборка всех вариантов пакетов в --dry-run
 #   make lua CMD='print(getProfileName())'   # Lua в живом профиле (MCP)
-#   make list                      # список скриптов
+#   make list                      # что входит в пакеты
 #   make zones                     # список зон в bot/zones/
 #
-# Остальные скрипты (antibot.lua, mapper.lua, sendClear.lua, ...) ставятся
-# вручную в редакторе Mudlet — инструкция в шапке каждого файла (make list).
+# Источник истины — файлы репозитория: scripts/, triggers/, aliases/ (пакет sow) и
+# bot/ (пакет sowbot). Правки в редакторе Mudlet при следующей установке перезаписываются.
 
 PROFILE ?=
 
-INSTALL := python3 bot/tools/install_bot.py
-MCP     := python3 bot/tools/mudlet_mcp.py
+SYNC_ZONES := python3 bot/tools/sync_zones.py
+MCP        := python3 bot/tools/mudlet_mcp.py
 
 PROFILE_ARG = $(if $(PROFILE),--profile $(PROFILE),)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help install install-bot dry-run uninstall print-lua test lua list zones
+.PHONY: help install install-bot dry-run test check lua list zones sync-zones package package-bot package-vars install-package uninstall-package uninstall-bot
 
 help:
 	@echo "mudlet-scripts — цели:"
-	@echo "  make install [PROFILE=<имя>]   установить бота (скрипты+алиасы+зоны)"
-	@echo "  make dry-run [PROFILE=<имя>]   план установки без изменений"
-	@echo "  make uninstall [PROFILE=<имя>] отключить бота"
-	@echo "  make print-lua                 показать Lua-код установки"
-	@echo "  make test                      стенды botHarness.lua, reconnectHarness.lua, rebindHarness.lua (без Mudlet)"
+	@echo ""
+	@echo "  Установка (профиль Mudlet открыт, AI-доступ/MCP включён, .env заполнен):"
+	@echo "  make install [PROFILE=<имя>]   оба пакета и зоны (= install-bot + install-package)"
+	@echo "  make install-package           пакет sow: собрать и поставить в профиль"
+	@echo "  make install-bot               пакет sowbot: собрать, поставить, синхронизировать зоны"
+	@echo "  make sync-zones                только маршруты bot/zones/ → профиль (по дате изменения)"
+	@echo "  make uninstall-package         удалить пакет sow из профиля"
+	@echo "  make uninstall-bot             удалить пакет sowbot из профиля"
+	@echo "  make dry-run                   план: что будет собрано и синхронизировано"
+	@echo ""
+	@echo "  Сборка (Mudlet не нужен):"
+	@echo "  make package                   build/sow.mpackage — scripts/, triggers/, aliases/"
+	@echo "  make package-vars              то же + бутстрап таблицы sowvar (для профиля без неё)"
+	@echo "  make package-bot               build/sowbot.mpackage — bot/, bot/aliases/"
+	@echo ""
+	@echo "  Проверка и диагностика:"
+	@echo "  make test                      стенды botHarness, reconnectHarness, rebindHarness (Lua, без Mudlet)"
+	@echo "  make check                     test + сборка всех вариантов пакетов в --dry-run"
 	@echo "  make lua CMD='<код>'           выполнить Lua в живом профиле (MCP)"
-	@echo "  make list                      список скриптов"
+	@echo "  make list                      что входит в пакеты (файлы и счётчики)"
 	@echo "  make zones                     список зон в bot/zones/"
+	@echo ""
 	@echo "  make help                      эта справка"
 	@echo ""
 	@echo "Профиль: PROFILE=$(PROFILE) (пусто = активный; пример: PROFILE=sowmud.ru)"
 
-install: install-bot
+install: install-bot install-package
 
-install-bot:
-	$(INSTALL) $(PROFILE_ARG)
+# бот ставится пакетом; зоны (данные профиля) синхронизируются отдельно
+install-bot: package-bot
+	python3 tools/install_package.py --package sowbot $(PROFILE_ARG)
+	$(SYNC_ZONES) $(PROFILE_ARG)
 
 dry-run:
-	$(INSTALL) --dry-run $(PROFILE_ARG)
+	python3 tools/build_package.py --dry-run
+	python3 tools/build_package.py --with-vars --dry-run
+	python3 tools/build_package.py --package sowbot --dry-run
+	$(SYNC_ZONES) --dry-run $(PROFILE_ARG)
 
-uninstall:
-	$(INSTALL) --uninstall $(PROFILE_ARG)
+sync-zones:
+	$(SYNC_ZONES) $(PROFILE_ARG)
 
-print-lua:
-	$(INSTALL) --dry-run --print-lua $(PROFILE_ARG)
+uninstall-bot:
+	python3 tools/install_package.py --package sowbot --uninstall $(PROFILE_ARG)
 
 test:
 	lua bot/tests/botHarness.lua
 	lua tests/reconnectHarness.lua
 	lua tests/rebindHarness.lua
+
+# Всё, что можно проверить без Mudlet: логика бота и шапки обоих пакетов.
+check: test
+	python3 tools/build_package.py --dry-run
+	python3 tools/build_package.py --with-vars --dry-run
+	python3 tools/build_package.py --package sowbot --dry-run
 
 lua:
 	$(MCP) $(PROFILE_ARG) $(CMD)
@@ -68,9 +102,27 @@ lua:
 zones:
 	@ls -1 bot/zones/
 
+package:
+	python3 tools/build_package.py
+
+package-bot:
+	python3 tools/build_package.py --package sowbot
+
+package-vars:
+	python3 tools/build_package.py --with-vars
+
+install-package: package package-vars
+	python3 tools/install_package.py $(PROFILE_ARG)
+
+uninstall-package:
+	python3 tools/install_package.py --uninstall $(PROFILE_ARG)
+
 list:
-	@echo "Бот (make install):"
+	@echo "Бот (пакет sowbot, make install-bot):"
 	@ls -1 bot/botCore.lua bot/botWalk.lua bot/botCombat.lua bot/botPanel.lua bot/mapperEchoFix.lua bot/aliases/*.lua bot/zones/*.lua
 	@echo ""
-	@echo "Остальные скрипты (ставятся вручную, инструкция в шапке файла):"
-	@ls -1 antibot.lua mapper.lua mapperLabel.lua sendClear.lua groupEquipmentLook.lua init.lua autoAttack.lua autoAttackCaster.lua aliases/mudMapperPathfinder.lua aliases/mudMapperDt.lua aliases/caster/rotation.lua triggers/caster/*.lua triggers/reconnect.lua triggers/rebind.lua
+	@echo "Скрипты, триггеры и алиасы (источник истины, ставятся пакетом):"
+	@echo "  scripts/   $(shell find scripts -name '*.lua' | wc -l | tr -d ' ') файлов"
+	@echo "  triggers/  $(shell find triggers -name '*.lua' | wc -l | tr -d ' ') файлов"
+	@echo "  aliases/   $(shell find aliases -name '*.lua' | wc -l | tr -d ' ') файлов"
+	@echo "  пакет:     build/sow.mpackage (make package / make install-package)"

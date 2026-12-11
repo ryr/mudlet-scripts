@@ -1,11 +1,11 @@
 -- Стенд: заглушки Mudlet API + sendClear.lua и прогон тела триггера
--- triggers/rebind.lua. Нужен только Lua 5.1+ (проверяются логика и кулдаун,
+-- triggers/misc/rebind.lua. Нужен только Lua 5.1+ (проверяются логика и кулдаун,
 -- а не Mudlet):
 --   lua tests/rebindHarness.lua
 -- Возвращает 0 при успехе; при ошибке печатает FAIL и выходит с кодом 1.
 
 local HERE = (arg and arg[0] or ""):match("^(.*)[/\\][^/\\]*$") or "."
-local BODY_PATH = HERE .. "/../triggers/rebind.lua"
+local BODY_PATH = HERE .. "/../triggers/misc/rebind.lua"
 
 local NOW = 1000
 local sent, output = {}, {}
@@ -21,23 +21,25 @@ local function check(cond, msg)
 end
 
 -- ===== Mudlet API + sendClear.lua =====
-antiBotLastSent = 0
-clearDisabledUntil = 0
+sowvar = {}
+sow = {}
+sowvar.antiBotLastSent = 0
+sowvar.clearDisabledUntil = 0
 
 function getEpoch() return NOW end
 function cecho(text) output[#output + 1] = tostring(text) end
 
 -- как в sendClear.lua: «очистить» первым аргументом, если очистка не отключена
-function sendWithClear(cmd)
-  if antiBotLastSent == 0 and getEpoch() >= clearDisabledUntil then
+function sow.sendWithClear(cmd)
+  if sowvar.antiBotLastSent == 0 and getEpoch() >= sowvar.clearDisabledUntil then
     sent[#sent + 1] = "очистить"
   end
   sent[#sent + 1] = cmd
 end
 
 -- как в sendClear.lua: clearDisabledUntil = getEpoch() + seconds
-function disableClear(seconds)
-  clearDisabledUntil = getEpoch() + (tonumber(seconds) or 10)
+function sow.disableClear(seconds)
+  sowvar.clearDisabledUntil = getEpoch() + (tonumber(seconds) or 10)
 end
 
 -- ===== триггер =====
@@ -54,8 +56,8 @@ end
 local function reset()
   NOW = 1000
   sent, output = {}, {}
-  clearDisabledUntil = 0
-  rebindWatch = nil
+  sowvar.clearDisabledUntil = 0
+  sowvar.rebindWatch = nil
   matches = nil
 end
 
@@ -77,7 +79,7 @@ check(#sent == 0, "1000H: порог строгий — тишина")
 prompt(999)
 check(#sent == 2 and sent[1] == "очистить" and sent[2] == "перевяз",
   "999H: «очистить» + «перевяз» (sendWithClear идёт до disableClear)")
-check(clearDisabledUntil == NOW + 5, "disableClear(5): очистка отключена на 5 с")
+check(sowvar.clearDisabledUntil == NOW + 5, "disableClear(5): очистка отключена на 5 с")
 
 -- ===== 2. кулдаун 10 с =====
 NOW = NOW + 9
@@ -117,20 +119,20 @@ check(count("перевяз") == 2, "через 10 с от прошлой отп
 reset()
 prompt(900)
 check(count("перевяз") == 1, "enabled по умолчанию: работает")
-rebindWatch.enabled = false
+sowvar.rebindWatch.enabled = false
 NOW = NOW + 60
 prompt(900)
 check(count("перевяз") == 1, "enabled = false: молчит даже через минуту")
-rebindWatch.enabled = true
+sowvar.rebindWatch.enabled = true
 prompt(900)
 check(count("перевяз") == 2, "enabled = true: снова работает")
 
 -- ===== 6. свои настройки =====
 reset()
-rebindWatch = { hpLimit = 2000, interval = 3, command = "бинт", clearOff = 2 }
+sowvar.rebindWatch = { hpLimit = 2000, interval = 3, command = "бинт", clearOff = 2 }
 prompt(1900)
 check(count("бинт") == 1, "hpLimit = 2000, command = «бинт»: команда ушла")
-check(clearDisabledUntil == NOW + 2, "clearOff = 2: очистка отключена на 2 с")
+check(sowvar.clearDisabledUntil == NOW + 2, "clearOff = 2: очистка отключена на 2 с")
 NOW = NOW + 3
 prompt(1900)
 check(count("бинт") == 2, "interval = 3: через 3 с отправка повторилась")
@@ -139,10 +141,10 @@ check(count("бинт") == 2, "2500H > hpLimit 2000: тишина")
 
 -- настройки, пришедшие строками (переменные из редактора профиля)
 reset()
-rebindWatch = { hpLimit = "1200", interval = "2", clearOff = "3" }
+sowvar.rebindWatch = { hpLimit = "1200", interval = "2", clearOff = "3" }
 prompt(1100)
 check(count("перевяз") == 1, "hpLimit строкой \"1200\": 1100H — перевязь ушла")
-check(clearDisabledUntil == NOW + 3, "clearOff строкой \"3\": очистка отключена на 3 с")
+check(sowvar.clearDisabledUntil == NOW + 3, "clearOff строкой \"3\": очистка отключена на 3 с")
 NOW = NOW + 2
 prompt(1100)
 check(count("перевяз") == 2, "interval строкой \"2\": через 2 с отправка повторилась")
@@ -152,11 +154,11 @@ reset()
 prompt(800)
 check(count("перевяз") == 1, "800H: перевязь ушла")
 -- Mudlet сносит Lua-состояние: глобальная таблица пропала, время идёт дальше
-rebindWatch = nil
+sowvar.rebindWatch = nil
 NOW = NOW + 1
 prompt(800)
 check(count("перевяз") == 2, "после перезагрузки профиля перевязь уходит сразу")
-check(rebindWatch.hpLimit == 1000 and rebindWatch.interval == 10 and rebindWatch.clearOff == 5,
+check(sowvar.rebindWatch.hpLimit == 1000 and sowvar.rebindWatch.interval == 10 and sowvar.rebindWatch.clearOff == 5,
   "после перезагрузки профиля дефолты восстановились")
 
 -- ===== 8. кривые входные данные =====
@@ -170,13 +172,13 @@ okBad = pcall(fire)
 check(okBad and #sent == 0, "нет группы hp: тело не падает и молчит")
 
 reset()
-local savedSendWithClear = sendWithClear
-sendWithClear = nil
+local savedSendWithClear = sow.sendWithClear
+sow.sendWithClear = nil
 prompt(800)
 check(#sent == 0, "без sendClear.lua: отправки нет")
 check(#output == 1 and output[1]:find("нет sendWithClear", 1, true) ~= nil,
   "без sendClear.lua: в консоль ушла ошибка про sendWithClear")
-sendWithClear = savedSendWithClear
+sow.sendWithClear = savedSendWithClear
 
 -- ===== 9. вывод в консоль =====
 reset()
@@ -184,7 +186,7 @@ prompt(900)
 check(#output == 1 and output[1]:find("перевяз", 1, true) ~= nil,
   "verbose по умолчанию: срабатывание пишется в консоль")
 reset()
-rebindWatch = { verbose = false }
+sowvar.rebindWatch = { verbose = false }
 prompt(900)
 check(#output == 0, "verbose = false: консоль молчит")
 check(count("перевяз") == 1, "verbose = false: перевязь при этом уходит")

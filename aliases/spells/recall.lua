@@ -1,0 +1,6 @@
+-- regex: ^ксв$
+-- command: колд слов.возвра
+-- name: recall
+-- group: spells
+-- order: 1
+-- active: yes

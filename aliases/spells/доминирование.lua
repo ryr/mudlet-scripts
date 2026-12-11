@@ -1,0 +1,6 @@
+-- regex: ^дд$
+-- command: колд доминирование
+-- name: доминирование
+-- group: spells
+-- order: 4
+-- active: yes

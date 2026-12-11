@@ -1,6 +1,7 @@
--- Создайте скрипт:
--- name: MapperEchoFix
--- body:
+-- name: mapperEchoFix
+-- group: (root)
+-- order: 5
+-- active: yes
 -- =====================================================================
 -- MapperEchoFix — убирает getCurrentLine() из generic_mapper (Jor'Mox 2.x)
 -- =====================================================================

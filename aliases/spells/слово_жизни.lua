@@ -1,0 +1,6 @@
+-- regex: ^ксж$
+-- command: колд слово.жизни
+-- name: слово жизни
+-- group: spells
+-- order: 3
+-- active: yes

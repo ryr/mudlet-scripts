@@ -1,0 +1,6 @@
+-- regex: ^ксс$
+-- command: колд слово.свет
+-- name: слово света
+-- group: spells
+-- order: 2
+-- active: yes

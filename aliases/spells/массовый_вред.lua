@@ -1,0 +1,6 @@
+-- regex: ^мв$
+-- command: колд массовый.вред
+-- name: массовый вред
+-- group: spells
+-- order: 6
+-- active: yes
