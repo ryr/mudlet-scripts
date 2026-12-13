@@ -8,4 +8,4 @@
 echo(" ------------- [ ПОЛИМОРФ ]")
 
 sow.sendWithClear("вст", "осуш фляг.разру.закл", "пом")
-sow.disableClear()
+sow.disableClear(4)

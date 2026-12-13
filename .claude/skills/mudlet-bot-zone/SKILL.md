@@ -14,7 +14,7 @@ description: "Бот автопрохождения зон в mudlet-scripts: п
 |---|---|
 | `bot/botCore.lua` | ядро: запись маршрута, правила зон, `.бот …`, MSDP/промпт, круг зон |
 | `bot/botWalk.lua` | пошаговый проход: ход → ack по VNUM, ресинк, recovery, двери |
-| `bot/botCombat.lua` | бой по номеру существа (`botkill`), грейс до боевого промпта |
+| `bot/botCombat.lua` | бой по номеру существа (удар профиля), грейс до боевого промпта |
 | `bot/botPanel.lua` | плашка состояния бота |
 | `bot/mapperEchoFix.lua` | патч эха `generic_mapper` (`map.echo`/`map.echon`) |
 | `bot/zones/<зона>.lua` | маршрут зоны (данные профиля, не в пакете) |
@@ -109,7 +109,8 @@ lua bot/tests/botHarness.lua
   лагах маршрут получается рваным, поднимайте значение;
 - шаги и паузы не выполняются в бою — маршрут стоит до конца боя;
 - атака идёт **по номеру**: первый моб — `sowvar.group_count + sowvar.pet_count + 1`
-  (`sow.getAttack()` + `sow.sendWithClear()`), имена мобов боту не нужны;
+  (`sow.getAttack()` + `sow.sendWithClear()`), имена мобов боту не нужны; способ
+  атаки не настраивается — всегда удар профиля;
 - игроков цветом не отличить: `Bot.is_protected` ищет имя из `sowvar.assist_who`;
 - без MSDP (`msdp.ROOM.VNUM`) бот не работает; `mapperEchoFix` глушит мусорные `ERROR:`
   строки `generic_mapper`.

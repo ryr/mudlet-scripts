@@ -160,7 +160,7 @@ local function ensureSpellRotator()
         return true
     end
 
-    local rotationTable = sowvar.spell_rotation_table or sowvar.necr_rotation_table
+    local rotationTable = sowvar.spell_rotation_table
     if type(rotationTable) ~= "table" then
         return false
     end
@@ -217,7 +217,6 @@ function sow.setSpellRotation(rotation, for_group)
     return
   end
 
-  sowvar.spell_rotation = tostring(rotation)
   if #unknown > 0 then
     notify("warn", "неизвестные номера: " .. table.concat(unknown, ", "))
   end

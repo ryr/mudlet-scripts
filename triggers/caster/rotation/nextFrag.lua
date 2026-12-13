@@ -4,11 +4,14 @@
 -- order: 1
 -- active: yes
 
+if sow.caster.rotator.hasKey(matches.spell) then
+  sow.caster.rotator.next()
+end
+
 if not sowvar.is_fighting then
   return
 end
 
 if sowvar.auto_assist and sow.caster.rotator.hasKey(matches.spell) then
-  sow.caster.rotator.next()
   send(sow.getAttack())
 end

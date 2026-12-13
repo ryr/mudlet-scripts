@@ -5,11 +5,11 @@
 -- =====================================================================
 -- BotCore — автопрохождение зон «Сферы Миров» на MudMapper + generic_mapper
 -- =====================================================================
--- Порт логики jmc-бота (scripts/BotCore.js) на Mudlet:
+-- Логика бота:
 --   1) бег к клетке входа через MudMapper.goto_vnum (то же, что «гмуть», но по VNUM),
 --      затем «гг !обл созда <направление> <сложность>» и проход;
 --   2) пошаговый проход по записанным клеткам зоны: одна команда — один ack
---      по msdp.ROOM.VNUM, на каждой клетке бьём мобов по номеру (botkill);
+--      по msdp.ROOM.VNUM, на каждой клетке бьём мобов по номеру (команду даёт профиль);
 --   3) действия в комнатах, записанные командой ".триг <команда>".
 --
 -- Установка:
@@ -26,9 +26,8 @@
 --
 -- Файлы данных (создаются/читаются автоматически):
 --   <профиль>/bot/zones/<зона>.lua  — записанный маршрут + правила зоны
---       mode = "all" | "list", kill/aggro (имена), noattack ([vnume] = {имя})
---   <профиль>/bot/attack.lua        — способ атаки (необязательно)
---   <профиль>/bot/noattack.lua      — «не бить» для комнат вне записанных зон
+--       mode = "all" | "list", kill/aggro (имена),
+--       noattack = { [имя] = true, [vnume] = { имя } } (везде по зоне / только комната)
 --   <профиль>/bot/stats.csv         — статистика прогонов
 --
 -- Модель маршрута:
@@ -56,6 +55,8 @@ Bot = Bot or {}
 local config_defaults = {
   waitAfterMove   = 3.0,    -- сек: сколько ждём смену VNUM после хода
   waitAfterAct    = 1.0,    -- сек: пауза после действия из ".триг"
+  waitAfterTrigger = 1.0,   -- сек: пауза после команды триггера зоны: даём серверу
+                            -- выполнить её из очереди до «очистить» бота
   actRoomLimit    = 5,      -- попыток дождаться комнаты действия (cmd) до остановки
   triggerTimeout  = 10,     -- сек: сколько ждём строку-синхронизацию (шаг trigger)
   recoverLimit    = 3,      -- recovery (pathfinding/двери) на один шаг
@@ -81,7 +82,7 @@ local config_defaults = {
   blindCure      = "к слово.св", -- команда снятия слепоты ("" = не пробовать)
   blindCureEvery = 5,        -- сек: повтор попытки снятия
   blindTimeout   = 60,       -- сек: слепота не снимается — стоп (0 = ждать всегда)
-  -- В группе выключать не нужно: botkill считает номера от group_count,
+  -- В группе выключать не нужно: удар по номеру считает номера от group_count,
   -- поэтому согрупники под удар не попадают. Включайте, если драться
   -- в комнате с игроками вообще не хотите.
   skipFightWithPlayer = false, -- не драться, если в комнате игрок
@@ -106,6 +107,7 @@ local config_defaults = {
   cmdRoomWait     = 2.0,    -- сек: после действия ждём смену комнаты, прежде чем идти
   zoneProbe       = "обл и",  -- запрос при записи: узнать смежные зоны ("" = не спрашивать)
   entryWait       = 5,      -- сек: ждём «Создан экземпляр зоны» после «гг !обл созда»
+  entryDeleteWait = 2,      -- сек: пауза между «гг !обл удалить» и повторным «созда»
   entryMinDiff    = 0,      -- минимальная сложность при отказе сервера (0 = обычная, без +N)
   transitRerunCooldown = 2, -- сек: пауза между повторными перебегами к клетке входа
   transitRetryLimit    = 30, -- повторов перебега к входу, прежде чем сдаться
@@ -176,6 +178,10 @@ Bot.battle = Bot.battle or false
 Bot.target = Bot.target or ""
 
 Bot.room = Bot.room or { vnum = "", name = "", area = "", exits = {} }
+-- переменные MSDP, которые ведёт бот: подписка (Bot.on_protocol), чтение текущих
+-- значений при загрузке (Bot.init) и обработка событий (Bot.arm_events)
+Bot.msdp_vars = Bot.msdp_vars or { "HEALTH", "HEALTH_MAX", "MANA", "MANA_MAX",
+  "MOVEMENT", "MOVEMENT_MAX", "EXPERIENCE", "MONEY" }
 -- блок комнаты: заголовок -> [ Exits: ... ] -> содержимое -> промпт
 Bot.block = Bot.block or { open = false, title = "", lines = {}, color_lines = {},
   item_lines = {}, items = 0, has_color = false, last_line = nil }
@@ -388,8 +394,13 @@ function Bot.send(cmd)
   -- Профильные триггеры открывают двери по глобальной переменной dir; её ставят
   -- стрелковые биндинги профиля. Бот шлёт команды мимо них, поэтому выставляем
   -- сами: иначе триггер откроет дверь «восток» там, где бот идёт на север.
-  if dir then sowvar.dir = Bot.dir_for_profile(dir) end
+  -- Без пакета sow таблицы sowvar может не быть — не роняем отправку.
+  if dir then
+    local state = rawget(_G, "sowvar")
+    if type(state) == "table" then state.dir = Bot.dir_for_profile(dir) end
+  end
   send(cmd)
+  Bot.sendCount = (Bot.sendCount or 0) + 1
   return true
 end
 
@@ -500,6 +511,8 @@ end
 -- Действие из маршрута («.триг …»): выполняем как ввод из командной строки,
 -- чтобы раскрывались алиасы профиля («оов шкаф» → отпер/откр/взя). send()
 -- алиасы не раскрывает — команда уходила бы на сервер текстом.
+-- Возвращает: true — действие отправлено; false — ошибка; false, "deferred" —
+-- действие не отправлено из-за запрещённой сейчас очистки очереди (повторить).
 function Bot.run_action(cmd)
   cmd = Bot.trim(cmd)
   if cmd == "" then return false end
@@ -511,20 +524,27 @@ function Bot.run_action(cmd)
     Bot.warn("<orange>Проверка на бота — бот приостановлен. Снять: .бот пауза 0")
     return false
   end
-  Bot.lastSent = cmd
-  if cmd:lower():match("^look") or cmd:lower():match("^осмотр") then
-    Bot.expect_block()
-  end
   -- Действие маршрута («войти» в портал, «отодвинуть гонг») сервер выполняет из
   -- очереди: за кастом оно приедет позже, и бот уйдёт из комнаты раньше смены
   -- комнаты. Снимаем очередь только когда персонаж в кулдауне каста: без каста
   -- задержки нет, а лишняя очистка отменила бы ещё не выполненное действие
-  -- (например, «взя все» перед «отодвинуть гонг»).
+  -- (например, «взя все» перед «отодвинуть гонг»). Если «очистить» сейчас
+  -- запрещено (disableClear профиля), окно каста НЕ сбрасываем и действие
+  -- откладываем: вызывающий (W.pulse/W.final_pulse) повторит его позже.
   if Bot.config.clearBeforeAction and Bot.casting() then
-    Bot.clear_queue("перед действием: " .. cmd)
+    if not Bot.clear_queue("перед действием: " .. cmd) then
+      Bot.dbg("[act] очередь не снята — действие отложено: " .. cmd)
+      return false, "deferred"
+    end
     Bot.cast_reset()
   end
+  Bot.lastSent = cmd
   if type(expandAlias) ~= "function" then return Bot.send(cmd) end
+  if cmd:lower():match("^look") or cmd:lower():match("^осмотр") then
+    Bot.expect_block()
+    -- как и в Bot.send: пока не придёт блок комнаты, маршрут не двигаем
+    Bot.lookPending = Bot.now() + (tonumber(Bot.config.lookWait) or 2)
+  end
   Bot.dbg("[act] как ввод: " .. cmd)
   local ok, err = pcall(expandAlias, cmd)
   if not ok then
@@ -712,8 +732,9 @@ function Bot.on_no_assist()
     return
   end
   Bot.set_room_fight(false)
-  -- обновляем комнату: ход продолжится по промпту от look (Bot.lookPending)
-  if Bot.state == "walk" then Bot.send("look краткий") end
+  -- обновляем комнату: ход продолжится по промпту от look (Bot.lookPending).
+  -- Слепым look не шлём: комната будет тёмной, обновимся на прозрении.
+  if Bot.state == "walk" and not Bot.blind then Bot.send("look краткий") end
 end
 
 -- «X вступил(а) в бой на стороне Y» — в комнате начался бой (свой ловит Bot.battle)
@@ -792,7 +813,12 @@ function Bot.on_sight()
   end
   Bot.echo("<green>Прозрел: обновляю комнату")
   -- пока были слепы, ход мог пройти, а шаг не сдвинулся
-  if Bot.walk and Bot.walk.resync then Bot.walk.resync() end
+  if Bot.state == "walk" then
+    if Bot.walk and Bot.walk.resync then Bot.walk.resync() end
+  elseif Bot.state == "transit" and (Bot.deadline or 0) <= 0 then
+    -- on_blind обнулил общий дедлайн ожидания; в transit это окно перебега
+    Bot.deadline = Bot.now() + 300
+  end
   Bot.send("look краткий")
 end
 
@@ -910,12 +936,31 @@ function Bot.commit_packet()
     (keep_mobs and ", темно (слепота) — цели не меняем" or ""))
   -- бой в комнате: наш таргет мог пропасть, а партнёры ещё дерутся.
   -- Пока слепы и темно — состояние боя не трогаем (комнату не видно).
-  if not keep_mobs then Bot.set_room_fight(block_fight) end
+  if not keep_mobs then
+    Bot.set_room_fight(block_fight)
+    -- свежий снимок комнаты: бой и маршрут сверяют по нему, что список целей
+    -- действительно относится к текущей комнате и обновился после хода/боя
+    Bot.roomBlockSeq = (Bot.roomBlockSeq or 0) + 1
+    Bot.roomBlockAt = Bot.now()
+    Bot.roomBlockVnum = tostring(Bot.vnum() or "")
+    Bot.roomBlockTitle = Bot.trim(title or "")
+    if Bot.combat and Bot.combat.on_room_block then
+      Bot.safe("бой: блок комнаты", Bot.combat.on_room_block)
+    end
+  end
 end
 
--- MSDP-переменные (HEALTH/MANA/MOVEMENT/...)
-function Bot.on_msdp_var(name, value)
-  local n = tonumber(value)
+-- MSDP-переменные (HEALTH/MANA/MOVEMENT/...).
+-- В этой сборке Mudlet событие msdp.<VAR> приходит БЕЗ значения: в аргументах
+-- только имя переменной (TLuaInterpreter::parseJSON кладёт event=msdp.MONEY,
+-- param=msdp.MONEY), а сама величина лежит в глобальной таблице msdp.
+-- Поэтому имя нормализуем, а значение читаем из msdp; arg — резерв на случай,
+-- если сборка всё-таки пришлёт величину (тогда это не «msdp.<имя>»).
+function Bot.on_msdp_var(name, arg)
+  name = tostring(name or ""):gsub("^msdp%.", "")
+  local raw = msdp and msdp[name]
+  if raw == nil and arg ~= nil and tostring(arg) ~= "msdp." .. name then raw = arg end
+  local n = tonumber(raw)
   if name == "HEALTH" then Bot.hp = n or Bot.hp
   elseif name == "HEALTH_MAX" then Bot.hpMax = n or Bot.hpMax
   elseif name == "MANA" then Bot.mp = n or Bot.mp
@@ -941,9 +986,12 @@ function Bot.on_battle_end()
   if Bot.config.lookAfterBattle and Bot.running() and not Bot.blind then
     Bot.send("look краткий")
   end
+  if Bot.combat and Bot.combat.on_battle_end then
+    Bot.safe("бой: конец боя", Bot.combat.on_battle_end)
+  end
   -- Бег к клетке входа (transit) могли прервать аггро: в бою сервер не двигает,
   -- первая пачка MudMapper.goto_vnum потерялась. После боя догоняем вход.
-  if Bot.state == "transit" and not Bot.paused and
+  if Bot.state == "transit" and not Bot.paused and not Bot.blind and
      tostring(Bot.vnum()) ~= tostring(Bot.entryTarget) then
     Bot.later(0.5, "перебег после боя", function()
       Bot.transit_run("после боя")
@@ -1074,7 +1122,7 @@ function Bot.line_rgb(capture)
   return r, g, b
 end
 
--- суффиксы состояний, которые не входят в имя моба (как в BotCore.js)
+-- суффиксы состояний, которые не входят в имя моба
 Bot.mob_suffixes = {
   "(невидим)", "(невидима)", "(невидимо)", "(невидимы)",
   "(спрятался)", "(спряталась)", "(спряталось)", "(спрятались)",
@@ -1120,6 +1168,12 @@ function Bot.on_room_line(kind, line)
 
   -- 3) прочие служебные строки ([Зона, ...], (mapper): ..., ASCII-карта)
   if Bot.is_service_line(line) then return end
+
+  -- 3a) строки-ауры («...вокруг летает маленький светящийся шарик.»):
+  -- профильный триггер spam их удаляет, но строковый триггер бота всё равно
+  -- их видит и уже без цвета — блок комнаты на них не закрываем, до промпта
+  -- после них ещё идут мобы
+  if Bot.is_aura_line(line) then return end
 
   -- 4) заголовок по имени из MSDP (комнаты без строки выходов)
   local name = Bot.room.name
@@ -1217,6 +1271,28 @@ function Bot.is_service_line(line)
   return false
 end
 
+-- строки-ауры: профильный триггер spam (triggers/misc/spam.lua) их удаляет,
+-- но строковый триггер бота всё равно их видит и уже без цвета. Блок комнаты
+-- на них не закрываем — до промпта после них ещё идут мобы.
+-- Список дублирует triggers/misc/spam.lua: новая аура — правим оба места.
+Bot.aura_lines = {
+  ["...светится белым сиянием."] = true,
+  ["...светится синим сиянием."] = true,
+  ["...светится розовым сиянием."] = true,
+  ["...окружен магическим щитом."] = true,
+  ["...окружена магическим щитом."] = true,
+  ["...окружен огненным щитом."] = true,
+  ["...окружена огненным щитом."] = true,
+  ["...вокруг летает маленький светящийся шарик."] = true,
+  ["...покрыт каменной кожей."] = true,
+  ["...покрыта каменной кожей."] = true,
+  ["...контуры расплывчаты и затуманены."] = true,
+}
+
+function Bot.is_aura_line(line)
+  return Bot.aura_lines[Bot.trim(line or "")] == true
+end
+
 -- строка состояния (промпт), чтобы не тащить её в содержимое комнаты
 function Bot.is_prompt_line(line)
   if tostring(line):find("^%d+H %d+M %d+V ") then return true end
@@ -1240,6 +1316,18 @@ function Bot.on_text_line(line)
     if Bot.probe and Bot.probe.open then
       Bot.probe.open = false
       Bot.probe_apply()
+    end
+    -- ответ «обл» мог закончиться прямо перед промптом без пустой строки:
+    -- закрываем его, иначе instanceQuery зависнет до таймаута
+    local P = Bot.instance_probe
+    if P then
+      if P.open then
+        P.open = false
+        -- пустой/обрезанный ответ не считаем свежими данными: даём сработать
+        -- таймауту «обл», иначе круг решит, что все зоны свободны
+        if (P.rows or 0) > 0 or P.cols then Bot.on_instances_ready() end
+      end
+      P.ignore = false
     end
     Bot.on_prompt(line)
     return
@@ -1265,7 +1353,10 @@ function Bot.on_text_line(line)
   -- каст/кулдаун («Вы произнесли магические слова …», «Вы не можете двигаться»):
   -- персонаж занят, ходы откладываются (Bot.casting/Bot.busy), строка не моб
   if Bot.cast_line(line) then return end
-  -- ожидание сообщения (шаг trigger): сверяем строку, но дальше её тоже разбираем
+  -- ожидание сообщения (шаг trigger): сверяем строку, но дальше её тоже разбираем.
+  -- Сначала пред-взвод: шаг-триггер мог ещё не стать активным (шёл бой), а
+  -- строку уже прислали — запоминаем её по индексу шага.
+  if Bot.walk and Bot.walk.prearm_line then Bot.walk.prearm_line(line) end
   if Bot.walk and Bot.walk.trigger_line then Bot.walk.trigger_line(line) end
   -- ответ «обл» (экземпляры зон и таймеры репопа)
   if Bot.instance_probe_line(line) then return end
@@ -1299,7 +1390,7 @@ function Bot.expect_block()
   Bot.block.last_line = nil
 end
 
--- ===================== файлы и лор мобов =====================
+-- ===================== файлы =====================
 
 function Bot.base_dir()
   return getMudletHomeDir() .. "/bot"
@@ -1318,13 +1409,6 @@ function Bot.ensure_dir(path)
     cur = cur .. "/" .. part
     if not lfs.attributes(cur) then lfs.mkdir(cur) end
   end
-end
-
-function Bot.file_exists(path)
-  if io.exists then return io.exists(path) end
-  local f = io.open(path, "rb")
-  if f then f:close() return true end
-  return false
 end
 
 function Bot.count(t)
@@ -1439,22 +1523,32 @@ local function write_str_set(f, name, set, indent)
   f:write(indent .. "},\n")
 end
 
--- «не бить» по комнатам: noattack = { ["110056"] = { ["Захудалый старикашка"] = true } }
-local function write_room_set(f, name, set, indent)
-  if type(set) ~= "table" then return end
-  local rooms = sorted_keys(set)
-  if #rooms == 0 then return end
-  f:write(indent .. name .. " = {\n")
-  for _, room in ipairs(rooms) do
-    local list = type(set[room]) == "table" and set[room] or nil
-    local names = sorted_keys(list)
-    if #names > 0 then
-      f:write(indent .. "  [" .. string.format("%q", room) .. "] = {\n")
-      for _, one in ipairs(names) do
-        f:write(indent .. "    [" .. string.format("%q", one) .. "] = true,\n")
-      end
-      f:write(indent .. "  },\n")
+-- «не бить»: по комнатам и без комнаты (все комнаты зоны):
+--   noattack = {
+--     ["Шустрая черная"] = true,                                 -- все комнаты зоны (ручная правка)
+--     ["110056"] = { ["Захудалый старикашка"] = true },         -- только эта комната
+--   }
+local function write_noattack(f, name, rooms, global, indent)
+  local flat = sorted_keys(global)
+  local room_list = {}
+  if type(rooms) == "table" then
+    for _, room in ipairs(sorted_keys(rooms)) do
+      local list = type(rooms[room]) == "table" and rooms[room] or nil
+      local names = sorted_keys(list)
+      if #names > 0 then room_list[#room_list + 1] = { room = room, names = names } end
     end
+  end
+  if #flat == 0 and #room_list == 0 then return end
+  f:write(indent .. name .. " = {\n")
+  for _, one in ipairs(flat) do
+    f:write(indent .. "  [" .. string.format("%q", one) .. "] = true,\n")
+  end
+  for _, item in ipairs(room_list) do
+    f:write(indent .. "  [" .. string.format("%q", item.room) .. "] = {\n")
+    for _, one in ipairs(item.names) do
+      f:write(indent .. "    [" .. string.format("%q", one) .. "] = true,\n")
+    end
+    f:write(indent .. "  },\n")
   end
   f:write(indent .. "},\n")
 end
@@ -1464,10 +1558,9 @@ local function chunk_load(src, name)
   return loader(src, name)
 end
 
--- список зависимостей зоны: строка или массив, без пустых и дублей
+-- список зависимостей зоны: массив, без пустых и дублей
 function Bot.zone_requires(data)
   local raw = type(data) == "table" and data.requires or nil
-  if type(raw) == "string" then raw = { raw } end
   local out, seen = {}, {}
   if type(raw) == "table" then
     for _, value in ipairs(raw) do
@@ -1505,7 +1598,7 @@ function Bot.save_zone(name, data)
     if e.dir then parts[#parts + 1] = "dir = " .. string.format("%q", tostring(e.dir)) end
     if e.via then parts[#parts + 1] = "via = " .. string.format("%q", tostring(e.via)) end
     if e.maxdiff then
-      local n = tonumber((tostring(e.maxdiff):gsub("^%+", "")))
+      local n = tonumber(e.maxdiff)
       if n then
         parts[#parts + 1] = "maxdiff = " .. tostring(n)
       else
@@ -1529,7 +1622,7 @@ function Bot.save_zone(name, data)
   f:write("  mode = " .. string.format("%q", data.mode == "list" and "list" or "all") .. ",\n")
   write_str_set(f, "kill", data.kill, "  ")
   write_str_set(f, "aggro", data.aggro, "  ")
-  write_room_set(f, "noattack", data.noattack, "  ")
+  write_noattack(f, "noattack", data.noattack, data.noattack_all, "  ")
   local function write_step(step, indent)
     local parts = {}
     if step.dir then parts[#parts + 1] = "dir = " .. string.format("%q", tostring(step.dir)) end
@@ -1571,6 +1664,7 @@ end
 -- send — шаблон команды, $имя подставляется из matches[имя];
 -- room — срабатывать только в этой комнате (правил можно много, у каждого свой room);
 -- once — один раз за проход.
+-- pause — пауза после отправленной команды, сек (по умолчанию Bot.config.waitAfterTrigger).
 
 function Bot.trigger_path(name)
   return Bot.base_dir() .. "/zones/" .. tostring(name) .. ".trigger.lua"
@@ -1645,7 +1739,23 @@ function Bot.read_zone(name)
   data.mode = (data.mode == "list") and "list" or "all"
   data.kill = type(data.kill) == "table" and data.kill or {}
   data.aggro = type(data.aggro) == "table" and data.aggro or {}
-  data.noattack = type(data.noattack) == "table" and data.noattack or {}
+  -- «не бить»: комнаты (значение — таблица имён) и имена без комнаты (true) —
+  -- во всех комнатах зоны. Разделяем: data.noattack — комнаты, data.noattack_all — имена
+  local noattack_rooms, noattack_all = {}, {}
+  for key, value in pairs(type(data.noattack) == "table" and data.noattack or {}) do
+    local room = tostring(key)
+    if type(value) == "table" then
+      local names = {}
+      for name, on in pairs(value) do
+        if on then names[tostring(name)] = true end
+      end
+      if next(names) then noattack_rooms[room] = names end
+    elseif value then
+      noattack_all[room] = true
+    end
+  end
+  data.noattack = noattack_rooms
+  data.noattack_all = noattack_all
   data.requires = Bot.zone_requires(data)
   -- финальные шаги после маршрута (например, возврат в город и путь на склад).
   -- Комнату для них не проверяем: после «сл.воз» игрок может оказаться где угодно.
@@ -1664,9 +1774,9 @@ function Bot.read_zone(name)
   local triggers, terr = Bot.read_zone_triggers(name)
   data.triggers = triggers
   data.triggersError = terr
-  -- сложность в файле — число; «+3» из ручной правки тоже принимаем
+  -- сложность в файле — число
   if type(data.entry) == "table" and data.entry.maxdiff ~= nil then
-    local n = tonumber((tostring(data.entry.maxdiff):gsub("^%+", "")))
+    local n = tonumber(data.entry.maxdiff)
     if n then data.entry.maxdiff = n end
   end
   return data
@@ -1677,13 +1787,24 @@ function Bot.load_zone(name)
   if not data then return nil, err end
   Bot.zones[name] = data
   Bot.invalidate_rules(name)
-  -- «не бить» из старого глобального файла переезжает в зону, которой принадлежит
-  Bot.migrate_noattack(name, data)
   return data
 end
 
+-- данные зоны в памяти: для активного прохода — сам Bot.route (он остаётся
+-- жить, даже если Bot.init при перезагрузке скрипта очистил кеш Bot.zones).
+function Bot.zone_mem(zone)
+  zone = zone or Bot.zone
+  if not zone then return nil end
+  local data = Bot.zones[zone]
+  if data then return data end
+  if zone == Bot.zone and type(Bot.route) == "table" then
+    return Bot.route
+  end
+  return nil
+end
+
 function Bot.zone_data(name)
-  local cached = Bot.zones[name]
+  local cached = Bot.zone_mem(name)
   if cached then return cached end
   return Bot.load_zone(name)
 end
@@ -2110,12 +2231,17 @@ function Bot.record_stop()
       local data = { steps = snap.steps or {}, mode = snap.mode or "all" }
       local old = Bot.load_zone(name)
       data.kill, data.aggro, data.noattack = {}, {}, {}
+      data.noattack_all = {}
       if old then
         for k, v in pairs(old.kill or {}) do data.kill[k] = v end
         for k, v in pairs(old.aggro or {}) do data.aggro[k] = v end
         for room, list in pairs(old.noattack or {}) do
           data.noattack[room] = {}
           for k, v in pairs(list) do data.noattack[room][k] = v end
+        end
+        -- ручные имена без комнаты переживают перезапись маршрута
+        for name, on in pairs(old.noattack_all or {}) do
+          if on then data.noattack_all[name] = true end
         end
       end
       local added = { kill = 0, aggro = 0, noattack = 0 }
@@ -2301,6 +2427,14 @@ function Bot.entry_command(e, maxdiff)
   local diff = Bot.diff_arg(maxdiff)
   if diff ~= "" then cmd = cmd .. " " .. diff end
   return cmd
+end
+
+-- удаление своего экземпляра: как создание, но «обл удалить» и без сложности
+-- (см. Bot.on_zone_already)
+function Bot.entry_delete_command(e)
+  local word = Bot.entry_word(e)
+  if not word then return nil end
+  return "гг !обл удалить " .. word
 end
 
 -- зависимости зоны: проверяем, что файлы существуют, и не зависим от себя
@@ -2654,7 +2788,7 @@ function Bot.instance_for(zone)
   local key = Bot.instance_key(zone)
   local inst = Bot.instances[key]
   if inst then return inst end
-  local data = Bot.zones[zone]
+  local data = Bot.zone_mem(zone)
   local title = data and data.entry and data.entry.title
   if title then
     inst = Bot.instances[Bot.instance_key(title)]
@@ -2842,6 +2976,7 @@ function Bot.record.on_room(vnum)
   if #queue > 0 then
     local item = table.remove(queue, 1)
     item.deadline = nil
+    item.retries = nil
     item.room = vnum
     R.steps = R.steps or {}
     R.steps[#R.steps + 1] = item
@@ -2891,11 +3026,13 @@ function Bot.record_drain()
   Bot.record_flush()
 end
 
--- ход отклонён сервером ("Вы не можете идти…"): выбрасываем последний отправленный
+-- ход отклонён сервером ("Вы не можете идти…"): выбрасываем первый
+-- неподтверждённый ход — сервер обрабатывает очередь FIFO, отказ относится к её
+-- голове, а не к последнему набранному ходу (иначе терялся бы валидный хвост)
 function Bot.record_drop_last(dir)
   local queue = Bot.record.queue
   if #queue == 0 then return false end
-  local item = table.remove(queue)
+  local item = table.remove(queue, 1)
   Bot.warn("<orange>Ход «" .. tostring(dir or item.dir) ..
     "» отклонён сервером — не записан")
   Bot.record.drops = Bot.record.drops + 1
@@ -2905,19 +3042,28 @@ end
 
 -- Дверь на записи: ход НЕ выбрасываем. Профильный триггер (он и отпирает, и
 -- открывает по переменной dir) откроет дверь, бот повторит ход, а подтверждение
--- по VNUM запишет шаг.
+-- по VNUM запишет шаг. Повторяем только голову FIFO и не больше doorRetryLimit раз.
 function Bot.record_retry(kind, door)
   local queue = Bot.record.queue
-  local item = queue[#queue]
+  local item = queue[1]
   if not item or not item.dir then return false end
   local dir = item.dir
+  local limit = tonumber(Bot.config.doorRetryLimit) or 5
+  item.retries = (item.retries or 0) + 1
+  if item.retries > limit then
+    Bot.warn("<orange>[запись] дверь «" .. tostring(door or "?") ..
+      "» не открылась за " .. tostring(limit) .. " повторов — ход «" ..
+      tostring(dir) .. "» не записан")
+    return Bot.record_drop_last(dir)
+  end
   item.deadline = Bot.now() + (Bot.config.waitAfterMove or 3)
   Bot.warn("<cyan>[запись]<reset> " ..
     (kind == "заперто" and "дверь заперта" or "дверь закрыта") ..
-    " («" .. tostring(door or "?") .. "») — повторяю ход «" .. dir .. "»")
+    " («" .. tostring(door or "?") .. "») — повторяю ход «" .. dir ..
+    "» (" .. tostring(item.retries) .. "/" .. tostring(limit) .. ")")
   Bot.later(Bot.config.doorRetryDelay or 0.4, "повтор записи", function()
     if Bot.state ~= "record" then return end
-    if Bot.record.queue[#Bot.record.queue] ~= item then return end
+    if Bot.record.queue[1] ~= item then return end
     -- sysDataSendRequest от повтора не должен добавить второй ход в очередь
     item.retry = true
     Bot.send(dir)
@@ -2960,8 +3106,8 @@ function Bot.record_on_send(cmd)
     end
     return
   end
-  local last = Bot.record.queue[#Bot.record.queue]
-  if last and last.retry and last.dir == dir then
+  local first = Bot.record.queue[1]
+  if first and first.retry and first.dir == dir then
     Bot.dbg("[record] повтор хода после двери — второй записи не нужно")
     return
   end
@@ -3057,6 +3203,12 @@ function Bot.begin_zone(name)
     return Bot.next_zone()
   end
   Bot.requiresTried[name] = nil
+  -- новый проход начинается без причины прошлой остановки (иначе она попадёт
+  -- в stats.csv успешной зоны)
+  Bot.lastFail = ""
+  -- отдых от прошлого прохода не должен сработать таймаутом уже в новом
+  Bot.rest.active = false
+  Bot.rest.started = 0
 
   -- данные «обл» до старта зоны больше не актуальны: после прохода спросим заново
   Bot.instancesAt = 0
@@ -3073,19 +3225,17 @@ function Bot.begin_zone(name)
   Bot.set_room_fight(false)
   Bot.fightNoiseAt = 0
   Bot.recover = { step = 0, count = 0, fails = 0, queue = nil }
-  Bot.stats = { zone = name, t0 = Bot.now(), money0 = Bot.money, kills = 0 }
+  Bot.stats = { zone = name, t0 = Bot.now(), money0 = Bot.money_now(),
+    exp0 = Bot.exp_now(), kills = 0 }
 
   Bot.echo("<green>Бот включён: зона <cyan>" .. name .. "<reset> (" ..
     tostring(#data.steps) .. " шагов)")
 
   -- вход в зону: клетка перед ней + направление и макс. сложность для «гг !обл созда».
-  -- Старые маршруты с transit = { vnum, portal } читаем как «только клетка».
   local entry = data.entry
-  if not entry and data.transit then
-    entry = { vnum = data.transit.vnum }
-  end
   Bot.entry = entry
   Bot.entryDone = false
+  Bot.entryRetry = nil
   Bot.entryDeadline = 0
   local cur = Bot.vnum()
   if entry and entry.vnum and tostring(entry.vnum) ~= cur then
@@ -3093,7 +3243,7 @@ function Bot.begin_zone(name)
     if not (on_map and on_map > 0) then
       Bot.warn("<orange>Клетка входа " .. tostring(entry.vnum) ..
         " не на карте — иду с текущей позиции")
-    elseif sow.MudMapper and sow.MudMapper.goto_vnum then
+    elseif type(sow) == "table" and sow.MudMapper and sow.MudMapper.goto_vnum then
       Bot.state = "transit"
       Bot.entryTarget = tostring(entry.vnum)
       Bot.deadline = Bot.now() + 300
@@ -3130,7 +3280,8 @@ function Bot.transit_run(reason)
     Bot.entry_begin()
     return true
   end
-  if not (sow.MudMapper and sow.MudMapper.goto_vnum) then return false end
+  local mapper = type(sow) == "table" and sow.MudMapper or nil
+  if not (mapper and mapper.goto_vnum) then return false end
   -- защита от частых повторов; «после боя» ждёт лишь минимальный зазор, чтобы
   -- не задвоить бег, если тик уже пересчитал путь за мгновение до этого
   local cd = tonumber(Bot.config.transitRerunCooldown) or 2
@@ -3149,14 +3300,14 @@ function Bot.transit_run(reason)
   Bot.transitAttackPending = nil
   Bot.deadline = Bot.now() + 300   -- бой не должен «съедать» окно 300 с
   Bot.lookPending = nil
-  sow.MudMapper.goto_vnum(tonumber(target) or target, "куп 2")
+  mapper.goto_vnum(tonumber(target) or target, "куп 2")
   Bot.warn("<orange>Снова бегу к клетке входа " .. tostring(target) ..
     (reason and (" (" .. tostring(reason) .. ")") or ""))
   if Bot.panelUpdate then Bot.panelUpdate() end
   return true
 end
 
--- transit-бой: не пускающий моб — бьём его (botkill), затем пробуем снова идти.
+-- transit-бой: не пускающий моб — бьём его (удар профиля), затем пробуем снова идти.
 -- Моб может умереть с одного удара и не завязать боя, поэтому здесь цикл
 -- «удар → пауза combatGrace → снова бег к входу»: путь свободен — едем, снова
 -- «не пускает» — приходит новая строка и бьём опять (в т.ч. следующего моба).
@@ -3259,6 +3410,7 @@ function Bot.entry_begin()
   Bot.deadline = 0
   if e and Bot.entry_word(e) and e.maxdiff ~= nil and not Bot.entryDone then
     Bot.entryDone = true
+    Bot.entryRetry = nil
     Bot.state = "entry"
     Bot.entryDeadline = Bot.now() + (Bot.config.entryWait or 5)
     Bot.entryTryDiff = tonumber(e.maxdiff) or 1
@@ -3282,6 +3434,10 @@ function Bot.walk_begin()
   Bot.transitFightCount = nil
   Bot.transitFightAt = nil
   Bot.state = "walk"
+  Bot.entryRetry = nil
+  -- база дельты монет и опыта: экземпляр зоны уже создан, перебег к входу позади
+  Bot.stats_money0()
+  Bot.stats_exp0()
   -- стартуем слепыми: отсчёт ожидания заново, иначе blindTimeout сработает сразу
   if Bot.blind then
     Bot.blindAt = Bot.now()
@@ -3317,6 +3473,10 @@ function Bot.stop(reason)
       i = tonumber(Bot.i) or 1,
     }
   end
+  -- текущая зона остановлена: не оставляем её в Bot.zone (панель/правила/инфо
+  -- видели бы старое имя) и сбрасываем её кеш правил
+  Bot.invalidate_rules(Bot.zone)
+  Bot.zone = nil
   Bot.state = "idle"
   Bot.expect = nil
   Bot.deadline = 0
@@ -3327,6 +3487,7 @@ function Bot.stop(reason)
   Bot.entryTarget = nil
   Bot.entryDeadline = 0
   Bot.entryDone = false
+  Bot.entryRetry = nil
   Bot.transitReruns = nil
   Bot.transitRerunAt = nil
   Bot.transitBlock = nil
@@ -3345,6 +3506,10 @@ function Bot.stop(reason)
   Bot.actFrom = nil
   Bot.final_i = nil
   Bot.trigger = nil
+  Bot.triggerSeen = {}
+  -- остановка во время отдыха: не оставляем таймер отдыха следующему проходу
+  Bot.rest.active = false
+  Bot.rest.started = 0
   Bot.disarm_zone_triggers()
   if Bot.route then Bot.stats_log() end
   Bot.route = nil
@@ -3437,7 +3602,8 @@ function Bot.resume_continue()
   Bot.walk_repair = nil
   Bot.doorAttempts = 0
   Bot.lastFail = ""
-  Bot.stats = { zone = r.zone, t0 = Bot.now(), money0 = Bot.money, kills = 0 }
+  Bot.stats = { zone = r.zone, t0 = Bot.now(), money0 = Bot.money_now(),
+    exp0 = Bot.exp_now(), kills = 0 }
   Bot.echo("<green>Продолжаю зону <cyan>" .. tostring(r.zone) ..
     "<green> с шага <yellow>" .. tostring(i) .. "<green> (комната <cyan>" ..
     tostring(vnum) .. "<green>)")
@@ -3458,6 +3624,8 @@ function Bot.finish_zone(reason)
   Bot.deadline = 0
   Bot.echo("<green>Зона <cyan>" .. tostring(zone) .. "<green> закончена" ..
     (reason and (" (" .. tostring(reason) .. ")") or ""))
+  -- штатное завершение зоны не должно писать в stats.csv старую ошибку
+  Bot.lastFail = ""
   Bot.stats_log()
   Bot.disarm_zone_triggers()
   Bot.zone = nil
@@ -3466,16 +3634,18 @@ function Bot.finish_zone(reason)
   Bot.resume = nil
   Bot.final_i = nil
 
-  -- цепочка зависимостей (кладба → преисподняя) важнее круга:
-  -- иначе после кладбы круг может перебить очередь и не запустить преисподнюю
-  if Bot.depPending and #Bot.queue > 0 then
-    if Bot.next_zone() then return end
+  -- явно заданная очередь важнее круга: сначала докатываем её (и зависимости
+  -- кладба → преисподняя). Если в очереди только битые/пустые зоны, begin_zone
+  -- их выбросит и ничего не запустит — тогда круг должен решить сразу, а не
+  -- ждать следующего circle_tick (до repopTick).
+  if #Bot.queue > 0 then
+    Bot.next_zone()
+    if Bot.running() or (Bot.lastFail or "") ~= "" then return end
   end
-  if #Bot.queue == 0 then Bot.depPending = false end
+  Bot.depPending = false
 
   -- объединённый круг сам решает, кого запускать (пропускает кулдауны)
   if Bot.circle_step() then return end
-  if Bot.next_zone() then return end
   if Bot.panelUpdate then Bot.panelUpdate() end
 end
 
@@ -3500,6 +3670,7 @@ function Bot.needs_rest()
   local below = tonumber(Bot.config.restBelow) or 0
   if below <= 0 then return false end
   if (Bot.mv or 0) <= 0 then return false end   -- MSDP ещё не пришёл
+  if not Bot.running() then return false end    -- маршрут уже остановлен
   return Bot.mv < below
 end
 
@@ -3531,7 +3702,16 @@ function Bot.rest_tick()
   if Bot.now() - (Bot.rest.started or 0) > timeout then
     Bot.rest.active = false
     Bot.warn("<orange>Отдых не дал выносливости за " .. tostring(timeout) .. "с")
-    return false
+    -- встаём после отдыха (иначе маршрут продолжит сидя/лёжа) и останавливаемся:
+    -- needs_rest() остаётся true, и без стопа W.pulse тут же начал бы отдых снова
+    if Bot.config.standAfterRest and Bot.config.standAfterRest ~= "" then
+      Bot.send(Bot.config.standAfterRest)
+    end
+    if Bot.running() then
+      Bot.fail("отдых не дал выносливости за " .. tostring(timeout) .. "с")
+    end
+    -- true короткозамыкает W.pulse/Bot.tick: после остановки шаг маршрута не идём
+    return true
   end
   return true
 end
@@ -3545,15 +3725,57 @@ end
 
 -- ===================== статистика =====================
 
+-- текущие монеты: значение MSDP MONEY; если сервер его не присылает — берём из
+-- профильного триггера prompt (sowvar.money), в крайнем случае — последнее
+-- известное значение. Нужна и для базы дельты, и для итога прогона.
+function Bot.money_now()
+  local m = msdp and tonumber(msdp.MONEY)
+  if not m then m = tonumber(sowvar and sowvar.money) end
+  if not m then m = tonumber(Bot.money) end
+  return m or 0
+end
+
+-- текущий опыт: значение MSDP EXPERIENCE (абсолютное, копится за игру);
+-- запасной вариант — последнее известное значение Bot.exp. Нужен и для базы
+-- дельты, и для итога прогона. В профиле запасного источника нет: в промпте
+-- только доля до уровня (%X), а не абсолют.
+function Bot.exp_now()
+  local e = msdp and tonumber(msdp.EXPERIENCE)
+  if not e then e = tonumber(Bot.exp) end
+  return e or 0
+end
+
+-- монеты на входе в зону фиксируем в момент начала прохода (Bot.walk_begin):
+-- экземпляр зоны уже создан, перебег к клетке входа (в т.ч. платный «куп»)
+-- позади — дельта считается только за саму зону.
+function Bot.stats_money0()
+  if Bot.stats then Bot.stats.money0 = Bot.money_now() end
+end
+
+-- опыт на входе в зону — та же точка отсчёта, что и у монет
+function Bot.stats_exp0()
+  if Bot.stats then Bot.stats.exp0 = Bot.exp_now() end
+end
+
+-- поле для stats.csv: разделитель «;» и переводы строк внутри текста ломают
+-- колонки/строки файла; пустое значение остаётся пустым
+local function stats_field(value)
+  local text = tostring(value or "")
+  text = text:gsub("[\r\n]+", " ")
+  text = text:gsub(";", ",")
+  return text
+end
+
 function Bot.stats_log()
   local s = Bot.stats
   if not s then return end
   Bot.stats = nil
   local dur = math.floor(Bot.now() - (s.t0 or Bot.now()))
-  local money = math.floor((Bot.money or 0) - (s.money0 or 0))
+  local money = math.floor(Bot.money_now() - (s.money0 or 0))
+  local exp = math.floor(Bot.exp_now() - (s.exp0 or 0))
   local line = string.format("%s;%s;%d;%d;%d;%s",
-    os.date("%Y-%m-%d %H:%M:%S"), tostring(s.zone), dur, money,
-    math.floor(tonumber(s.kills) or 0), tostring(Bot.lastFail or ""))
+    os.date("%Y-%m-%d %H:%M:%S"), stats_field(s.zone), dur, money,
+    math.floor(tonumber(s.kills) or 0), stats_field(Bot.lastFail))
   Bot.ensure_dir(Bot.base_dir())
   local f = io.open(Bot.base_dir() .. "/stats.csv", "a")
   if f then
@@ -3563,7 +3785,8 @@ function Bot.stats_log()
   local mins = math.floor(dur / 60)
   local secs = math.floor(dur - mins * 60)
   Bot.echo("<gray>Итог зоны <cyan>" .. tostring(s.zone) .. "<gray>: " ..
-    tostring(mins) .. "м " .. tostring(secs) .. "с, монет " .. tostring(money) ..
+    tostring(mins) .. "м " .. tostring(secs) .. "с, монет " .. sow.digit_fmt(money) ..
+    ", опыта " .. sow.digit_fmt(exp) ..
     ", боёв " .. tostring(tonumber(s.kills) or 0))
 end
 
@@ -3591,6 +3814,7 @@ end
 -- ===================== круг зон с проверкой «обл» =====================
 
 function Bot.circle_start(zone)
+  if Bot.state == "record" then return false end
   Bot.echo("<green>Круг: иду <cyan>" .. tostring(zone))
   Bot.begin_zone(zone)
   return true
@@ -3601,6 +3825,7 @@ function Bot.circle_fallback()
   local L = Bot.loop
   if not L or #L.list == 0 then return false end
   if Bot.paused then return false end
+  if Bot.state == "record" then return false end
   local pos = (L.idx % #L.list) + 1
   L.idx = pos
   Bot.warn("<orange>Нет ответа на «обл» — иду по кругу без проверки кулдаунов")
@@ -3612,6 +3837,7 @@ function Bot.circle_step()
   local L = Bot.loop
   if not L or #L.list == 0 then return false end
   if Bot.paused then return false end
+  if Bot.state == "record" then return false end
   if Bot.running() then return false end
 
   if Bot.circleDelete then
@@ -3658,7 +3884,8 @@ function Bot.circle_step()
           Bot.later(Bot.config.circleDeleteWait or 2, "круг удаление", function()
             if Bot.circleDelete and Bot.circleDelete.zone == zone then
               Bot.circleDelete = nil
-              if not Bot.running() and not Bot.instanceQuery then
+              if Bot.state ~= "record" and not Bot.running() and
+                not Bot.instanceQuery then
                 Bot.instance_query("circle")
               end
             end
@@ -3677,6 +3904,7 @@ end
 function Bot.circle_tick()
   local L = Bot.loop
   if not L or #L.list == 0 then return end
+  if Bot.state == "record" then return end
   if Bot.running() then return end
   if Bot.paused then return end
   -- раз в repopTick спрашиваем «обл» заново, даже если данные ещё свежие
@@ -3738,7 +3966,6 @@ function Bot.help()
   Bot.echo("<gray>  .бот цель                     <reset>- существа в комнате и номера для боя")
   Bot.echo("<gray>  .бот небить [сброс]           <reset>- не бить это существо / снять список комнаты")
   Bot.echo("<gray>  .бот режим [зона] все|список <reset>- тип зоны: бить всех или только цели")
-  Bot.echo("<gray>  .бот атака [режим]            <reset>- способ атаки (дефолт: botkill)")
   Bot.echo("<gray>  .бот бить                      <reset>- ударить сейчас (в list-зоне — запомнить цель)")
   Bot.echo("<gray>  .бот debug / dry              <reset>- отладка / без отправки")
   Bot.echo("<gray>  .триг «команда»               <reset>- действие в комнате (при записи)")
@@ -3753,26 +3980,8 @@ end
 -- «до-наш» моб — group_count + pet_count + 1; ровно это считает getTargets()
 -- в профиле (autoAttack.lua). Имена мобов боту не нужны.
 --
--- По умолчанию атака — режим «botkill»: бот сам берёт команду у профиля
--- (sow.getAttack()) и отправляет её через sow.sendWithClear(). Отдельный алиас
--- профиля для удара не нужен: удар целиком на боте.
--- Другой способ задаётся командой «.бот атака» или файлом bot/attack.lua:
---   return { mode = "botkill" }                          -- дефолт: sow.getAttack()+sow.sendWithClear()
---   return { mode = "alias",   alias = "мойбой" }        -- свой алиас профиля
---   return { mode = "command", template = "убить %n" }   -- %n = номер цели
---   return { mode = "lua",     code = "sow.sendWithClear(sow.getAttack())" }
-
-Bot.attack = Bot.attack or { mode = "botkill" }
-
-Bot.attack_modes = { botkill = true, alias = true, command = true, lua = true }
-
-function Bot.attack_path()
-  return Bot.base_dir() .. "/attack.lua"
-end
-
-function Bot.attack_default()
-  return { mode = "botkill" }
-end
+-- Удар всегда один и тот же: команду даёт профиль (sow.getAttack), отправка —
+-- через sow.sendWithClear. Ни файла, ни поля в зоне для способа атаки нет.
 
 -- сколько существ идёт до первого моба: я + согрупники + петы
 function Bot.target_offset()
@@ -3788,112 +3997,15 @@ function Bot.target_number(k)
   return Bot.target_offset() + (tonumber(k) or 1)
 end
 
--- человекочитаемое описание способа атаки
-function Bot.attack_desc(n)
-  n = tonumber(n) or Bot.target_number(1)
-  local cfg = Bot.attack or Bot.attack_default()
-  local mode = cfg.mode or "botkill"
-  if mode == "command" then
-    local cmd = tostring(cfg.template or "убить %n"):gsub("%%n", tostring(n))
-    return "команда «" .. cmd .. "»"
-  elseif mode == "lua" then
-    return "lua: " .. tostring(cfg.code or "")
-  elseif mode == "alias" then
-    return "алиас «" .. tostring(cfg.alias or "") .. "»"
-  end
-  return "botkill — свой удар: sow.getAttack() + sow.sendWithClear()"
+-- человекочитаемое описание удара (для .бот цель и dry)
+function Bot.attack_desc()
+  return "удар профиля: sow.getAttack() + sow.sendWithClear()"
 end
 
-function Bot.load_attack()
-  Bot.attack = Bot.attack_default()
-  local path = Bot.attack_path()
-  local f = io.open(path, "rb")
-  if not f then return end
-  local src = f:read("*a")
-  f:close()
-  local chunk, err = chunk_load(src, "@" .. path)
-  if not chunk then
-    Bot.warn("<orange>attack.lua: " .. tostring(err))
-    return
-  end
-  local ok, data = pcall(chunk)
-  if not (ok and type(data) == "table") then
-    Bot.warn('<orange>attack.lua: ожидался return { mode = "botkill" | "alias" | "command" | "lua", ... }')
-    return
-  end
-  local mode = tostring(data.mode or "")
-  if not Bot.attack_modes[mode] then
-    Bot.warn("<orange>attack.lua: неизвестный mode «" .. mode .. "» — остаётся botkill")
-    return
-  end
-  local cfg = { mode = mode }
-  if mode == "alias" then
-    local alias = Bot.trim(data.alias or "")
-    if alias == "" then
-      Bot.warn("<orange>attack.lua: для mode «alias» нужен alias — остаётся botkill")
-      return
-    end
-    cfg.alias = alias
-  elseif mode == "command" then
-    local tmpl = Bot.trim(data.template or "")
-    if tmpl == "" then
-      Bot.warn("<orange>attack.lua: для mode command нужен template — остаётся botkill")
-      return
-    end
-    cfg.template = tmpl
-  else
-    local code = tostring(data.code or "")
-    if Bot.trim(code) == "" then
-      Bot.warn("<orange>attack.lua: для mode lua нужен code — остаётся botkill")
-      return
-    end
-    local loader = loadstring or load
-    local fn, code_err = loader("local Bot, target = ...; " .. code, "=bot/attack.lua")
-    if not fn then
-      Bot.warn("<orange>attack.lua: код не компилируется: " .. tostring(code_err))
-      return
-    end
-    cfg.code = code
-  end
-  Bot.attack = cfg
-  Bot.dbg("[атака] " .. tostring(Bot.attack_desc()))
-end
-
-function Bot.save_attack()
-  Bot.ensure_dir(Bot.base_dir())
-  local path = Bot.attack_path()
-  local cfg = Bot.attack or Bot.attack_default()
-  local mode = cfg.mode or "botkill"
-  local f, err = io.open(path, "wb")
-  if not f then
-    Bot.warn("<orange>не смог записать " .. path .. ": " .. tostring(err))
-    return false
-  end
-  f:write("-- способ атаки бота (правится руками или командой .бот атака)\n")
-  f:write('--   { mode = "botkill" }                        -- дефолт: sow.getAttack()+sow.sendWithClear()\n')
-  f:write('--   { mode = "alias",   alias = "мойбой" }      -- любой свой алиас\n')
-  f:write('--   { mode = "command", template = "убить %n" } -- %n = group_count+pet_count+1\n')
-  f:write('--   { mode = "lua",     code = "sow.sendWithClear(sow.getAttack())" } -- доступны Bot, target\n')
-  f:write("return {\n")
-  f:write("  mode = " .. string.format("%q", mode) .. ",\n")
-  if mode == "command" then
-    f:write("  template = " .. string.format("%q", cfg.template or "убить %n") .. ",\n")
-  elseif mode == "lua" then
-    f:write("  code = " .. string.format("%q", cfg.code or "") .. ",\n")
-  elseif mode == "alias" then
-    f:write("  alias = " .. string.format("%q", cfg.alias or "") .. ",\n")
-  end
-  f:write("}\n")
-  f:close()
-  return true
-end
-
--- одна атака текущим способом; n — номер цели.
+-- одна атака: команду даёт профиль, номер цели n — только для запасного kill.
 -- Возвращает true и описание того, что ушло (для лога), либо false.
 function Bot.attack_do(n)
   n = tonumber(n) or Bot.target_number(1)
-  local cfg = Bot.attack or Bot.attack_default()
-  local mode = cfg.mode or "botkill"
 
   if Bot.paused then
     Bot.dbg("[атака] бот на паузе — команда не отправлена")
@@ -3901,7 +4013,7 @@ function Bot.attack_do(n)
   end
 
   if Bot.config.dry then
-    Bot.echo("[dry] атака " .. Bot.attack_desc(n))
+    Bot.echo("[dry] атака " .. Bot.attack_desc())
     return true, "dry"
   end
 
@@ -3922,64 +4034,22 @@ function Bot.attack_do(n)
     return false
   end
 
-  if mode == "command" then
-    local cmd = tostring(cfg.template or ""):gsub("%%n", tostring(n))
-    return send_clear(cmd)
-  end
-
-  if mode == "lua" then
-    local loader = loadstring or load
-    local chunk, err = loader("local Bot, target = ...; " .. tostring(cfg.code or ""), "=bot/attack.lua")
-    if not chunk then
-      Bot.warn("<orange>атака lua: " .. tostring(err))
+  -- удар по номеру: команду даёт профиль (sow.getAttack), отправляем через
+  -- sow.sendWithClear — профильный алиас не участвует
+  local get_fn = Bot.profile("getAttack")
+  local clear_fn = Bot.profile("sendWithClear")
+  if type(get_fn) == "function" and type(clear_fn) == "function" then
+    local cmd = get_fn()
+    if cmd == nil or cmd == "" then
+      Bot.warn("<gray>атака: профиль не дал команду (антибот или пустая ротация)")
       return false
     end
-    local ok, run_err = pcall(chunk, Bot, n)
-    if not ok then
-      Bot.warn("<orange>атака lua: " .. tostring(run_err))
-      return false
-    end
-    return true, "lua"
+    clear_fn(cmd)
+    return true, tostring(cmd)
   end
-
-  if mode == "botkill" then
-    -- свой удар по номеру: команду даёт профиль (sow.getAttack), отправляем через
-    -- sow.sendWithClear — профильный алиас не участвует
-    local get_fn = Bot.profile("getAttack")
-    local clear_fn = Bot.profile("sendWithClear")
-    if type(get_fn) == "function" and type(clear_fn) == "function" then
-      local cmd = get_fn()
-      if cmd == nil or cmd == "" then
-        Bot._attackSent = false
-        Bot.warn("<gray>атака: профиль не дал команду (антибот или пустая ротация)")
-        return false
-      end
-      Bot._attackSent = true
-      clear_fn(cmd)
-      return true, tostring(cmd)
-    end
-    Bot.warn("<orange>атака: в профиле нет sow.getAttack()/sow.sendWithClear — отправляю kill " ..
-      tostring(n))
-    return send_clear("kill " .. tostring(n))
-  end
-
-  local alias = Bot.trim(cfg.alias or "")
-  if alias == "" then alias = "botkill" end
-  local exists_fn = rawget(_G, "exists")
-  local expand_fn = rawget(_G, "expandAlias")
-  if type(expand_fn) == "function" and
-     (type(exists_fn) ~= "function" or exists_fn(alias, "alias") > 0) then
-    Bot._attackSent = nil
-    expand_fn(alias)
-    -- алиас может сообщить, что ничего не отправил (пустой getAttack/антибот)
-    if Bot._attackSent == false then return false end
-    return true, "алиас «" .. alias .. "»"
-  end
-
-  -- алиаса нет: простой запасной вариант по номеру
-  local cmd = "kill " .. tostring(n)
-  Bot.warn("<orange>алиас «" .. alias .. "» не найден — отправляю " .. cmd)
-  return send_clear(cmd)
+  Bot.warn("<orange>атака: в профиле нет sow.getAttack()/sow.sendWithClear — отправляю kill " ..
+    tostring(n))
+  return send_clear("kill " .. tostring(n))
 end
 
 -- обороты, с которых начинается описание существа: имя стоит ДО них.
@@ -4096,6 +4166,7 @@ function Bot.has_word(text, word)
 end
 
 -- входит ли какое-то имя из sowvar.assist_who в текст как отдельное слово
+-- (без учёта регистра: профиль может хранить «мералион», а в комнате — «Мералион»)
 function Bot.assist_contains(text)
   local list = Bot.profile("assist_who")
   if type(list) ~= "table" or text == nil then return false end
@@ -4103,17 +4174,7 @@ function Bot.assist_contains(text)
   if text == "" then return false end
   for raw_name in pairs(list) do
     local name = tostring(raw_name)
-    if #name >= 2 then
-      local from = 1
-      while true do
-        local s, e = text:find(name, from, true)
-        if not s then break end
-        local before = s > 1 and text:byte(s - 1) or nil
-        local after = e < #text and text:byte(e + 1) or nil
-        if not is_word_byte(before) and not is_word_byte(after) then return true end
-        from = e + 1
-      end
-    end
+    if #name >= 2 and Bot.has_word(text, name) then return true end
   end
   return false
 end
@@ -4130,28 +4191,41 @@ end
 --   mode = "all" | "list"        (по умолчанию all — бьём всё, кроме «не бить»)
 --   kill  = { [«имя»] = true }   — цели в режиме list (ключ — Bot.mob_key)
 --   aggro = { [«имя»] = true }   — агрессоры: бьём всегда, даже в list
---   noattack = { [vnume] = { [«имя»] = true } }
+--   noattack = {
+--     [«имя»] = true,               — не бить во всех комнатах зоны (ручная правка)
+--     [vnume] = { [«имя»] = true }, — не бить только в этой комнате
+--   }
 -- Имена храним как «имя до глагола» и сравниваем без регистра: короткое имя из
 -- промпта («Маленький зайчик») находит строку «Маленький зайчик щиплет травку.».
 
 Bot.rulesCache = Bot.rulesCache or {}
-Bot.empty_rules = { mode = "all", kill = {}, aggro = {}, noattack = {} }
+Bot.empty_rules = { mode = "all", kill = {}, aggro = {}, noattack = {}, noattack_all = {} }
 
 function Bot.zone_rules(zone)
   zone = zone or Bot.zone
   if not zone then return Bot.empty_rules end
   local cached = Bot.rulesCache[zone]
   if cached then return cached end
-  local data = Bot.zones[zone]
+  local data = Bot.zone_mem(zone)
   local R = {
     zone = zone,
     mode = (data and data.mode == "list") and "list" or "all",
     kill = (data and data.kill) or {},
     aggro = (data and data.aggro) or {},
     noattack = (data and data.noattack) or {},
+    noattack_all = (data and data.noattack_all) or {},
   }
   Bot.rulesCache[zone] = R
   return R
+end
+
+-- описание «не бить» для вывода: комнат N, плюс имена без комнаты (если есть)
+function Bot.noattack_desc(R)
+  local rooms = Bot.count(R and R.noattack)
+  local flat = Bot.count(R and R.noattack_all)
+  local text = tostring(rooms)
+  if flat > 0 then text = text .. " (везде " .. tostring(flat) .. ")" end
+  return text
 end
 
 function Bot.invalidate_rules(zone)
@@ -4161,7 +4235,7 @@ end
 
 function Bot.save_zone_rules(zone)
   zone = zone or Bot.zone
-  local data = zone and Bot.zones[zone]
+  local data = zone and Bot.zone_mem(zone)
   if not data then return false end
   Bot.invalidate_rules(zone)
   return Bot.save_zone(zone, data)
@@ -4199,12 +4273,11 @@ function Bot.rule_target(line)
   return false
 end
 
-function Bot.rule_noattack(line, room)
-  local R = Bot.zone_rules()
-  local key = Bot.mob_key(line)
-  local set = R.noattack[tostring(room or Bot.vnum())]
-  if not set then return false end
-  if set[key] or set[tostring(line)] then return true end
+-- совпало ли существо с набором «не бить»: имя до глагола или полная строка
+local function noattack_hit(set, key, line)
+  if type(set) ~= "table" then return false end
+  if key ~= "" and set[key] then return true end
+  if set[tostring(line)] then return true end
   for stored, value in pairs(set) do
     if value then
       -- в файле может лежать и полная строка, и «имя до глагола»
@@ -4215,6 +4288,14 @@ function Bot.rule_noattack(line, room)
     end
   end
   return false
+end
+
+function Bot.rule_noattack(line, room)
+  local R = Bot.zone_rules()
+  local key = Bot.mob_key(line)
+  -- сначала имена без комнаты (все комнаты зоны), затем набор этой комнаты
+  if noattack_hit(R.noattack_all, key, line) then return true end
+  return noattack_hit(R.noattack[tostring(room or Bot.vnum())], key, line)
 end
 
 -- «Маленький зайчик напал на вас!» → «Маленький зайчик»
@@ -4252,7 +4333,7 @@ function Bot.mark_kill(line)
     return true, "record"
   end
   local zone = Bot.zone
-  local data = zone and Bot.zones[zone]
+  local data = zone and Bot.zone_mem(zone)
   if not data then return false, "нет зоны" end
   if Bot.zone_rules(zone).mode ~= "list" then return false, "all" end
   data.kill = data.kill or {}
@@ -4277,7 +4358,7 @@ function Bot.mark_aggro(name)
     return true
   end
   local zone = Bot.zone
-  local data = zone and Bot.zones[zone]
+  local data = zone and Bot.zone_mem(zone)
   if not data then return false end
   local R = Bot.zone_rules(zone)
   if R.mode ~= "list" then return false end
@@ -4344,77 +4425,21 @@ end
 
 -- ===================== «не бить»: мирные и квестовые существа =====================
 -- Сервер отвечает «Ваши убеждения не позволяют вам сделать этого» на атаку
--- мирного или квестового NPC (в jmc такие отсекались флагом [Мирный] из лора).
--- Запоминаем строку существа для комнаты и больше её не бьём — иначе бот жжёт
--- ману и пишет «не добил мобов». Файл <профиль>/bot/noattack.lua:
---   return { ["110056"] = { ["Захудалый старикашка сидит тут."] = true } }
+-- мирного или квестового NPC.
+-- Запоминаем имя существа для комнаты и больше её не бьём — иначе бот жжёт
+-- ману и пишет «не добил мобов». Список живёт в файле зоны:
+--   noattack = {
+--     ["Шустрая черная"] = true,                         -- имя без комнаты: все комнаты зоны
+--     ["110056"] = { ["Захудалый старикашка"] = true }, -- только эта комната
+--   }
+-- Имя без комнаты — ручная правка (бот её сохраняет при перезаписи файла).
+-- Отдельного <профиль>/bot/noattack.lua больше нет: для комнат, которых нет в
+-- записанном маршруте, пометка живёт только до перезапуска профиля (Bot.noAttack).
 Bot.noAttack = Bot.noAttack or {}
-
-function Bot.noattack_path()
-  return Bot.base_dir() .. "/noattack.lua"
-end
-
-function Bot.load_noattack()
-  Bot.noAttack = Bot.noAttack or {}
-  local path = Bot.noattack_path()
-  if not Bot.file_exists(path) then return end
-  local f = io.open(path, "rb")
-  if not f then return end
-  local src = f:read("*a") or ""
-  f:close()
-  local loader = loadstring or load
-  local chunk = loader(src, "=bot/noattack.lua")
-  local ok, data = false, nil
-  if chunk then ok, data = pcall(chunk) end
-  if not ok or type(data) ~= "table" then
-    Bot.warn("<orange>noattack.lua не читается — список «не бить» пуст")
-    return
-  end
-  for room, list in pairs(data) do
-    if type(list) == "table" then
-      local set = Bot.noAttack[tostring(room)] or {}
-      for line, value in pairs(list) do
-        if value then set[tostring(line)] = true end
-      end
-      Bot.noAttack[tostring(room)] = set
-    end
-  end
-  Bot.dbg("[не бить] комнат в списке: " .. tostring(Bot.count(Bot.noAttack)))
-end
-
-function Bot.save_noattack()
-  Bot.ensure_dir(Bot.base_dir())
-  local f, err = io.open(Bot.noattack_path(), "wb")
-  if not f then
-    Bot.warn("<orange>не смог записать " .. Bot.noattack_path() .. ": " .. tostring(err))
-    return false
-  end
-  f:write("-- существа, которых бот не бьёт: сервер ответил «убеждения не позволяют»\n")
-  f:write("-- (мирные/квестовые NPC). Ключ — VNUM комнаты, значение — строка существа.\n")
-  f:write("return {\n")
-  local rooms = {}
-  for room in pairs(Bot.noAttack) do rooms[#rooms + 1] = tostring(room) end
-  table.sort(rooms)
-  for _, room in ipairs(rooms) do
-    local lines = {}
-    for line in pairs(Bot.noAttack[room]) do lines[#lines + 1] = tostring(line) end
-    table.sort(lines)
-    if #lines > 0 then
-      f:write("  [" .. string.format("%q", room) .. "] = {\n")
-      for _, line in ipairs(lines) do
-        f:write("    [" .. string.format("%q", line) .. "] = true,\n")
-      end
-      f:write("  },\n")
-    end
-  end
-  f:write("}\n")
-  f:close()
-  return true
-end
 
 function Bot.is_noattack(line)
   local room = Bot.vnum()
-  -- сначала правила зоны (после миграции/пометок при записи)
+  -- сначала правила зоны (миграция/пометки при записи), затем память сессии
   if Bot.rule_noattack(line, room) then return true end
   local list = Bot.noAttack[room]
   if list == nil then return false end
@@ -4450,7 +4475,7 @@ function Bot.mark_noattack(room, line)
     return true, "record"
   end
   local zone = Bot.zone
-  local data = zone and Bot.zones[zone]
+  local data = zone and Bot.zone_mem(zone)
   if data and zone_owns_room(data, room) then
     data.noattack = data.noattack or {}
     local set = data.noattack[room] or {}
@@ -4461,17 +4486,22 @@ function Bot.mark_noattack(room, line)
     return true, "zone"
   end
   Bot.noAttack[room] = Bot.noAttack[room] or {}
-  if Bot.noAttack[room][line] then return false end
-  Bot.noAttack[room][line] = true
-  Bot.save_noattack()
-  return true, "global"
+  if Bot.noAttack[room][key] or Bot.noAttack[room][line] then return false end
+  Bot.noAttack[room][key] = true
+  Bot.noAttackWarned = Bot.noAttackWarned or {}
+  if not Bot.noAttackWarned[room] then
+    Bot.noAttackWarned[room] = true
+    Bot.warn("<orange>Комната " .. room .. " не входит в маршрут зоны — " ..
+      "«не бить» только до перезапуска профиля")
+  end
+  return true, "memory"
 end
 
 function Bot.noattack_room_clear(room)
   room = tostring(room or Bot.vnum())
   local cleared = false
   local zone = Bot.zone
-  local data = zone and Bot.zones[zone]
+  local data = zone and Bot.zone_mem(zone)
   if data and data.noattack and data.noattack[room] then
     data.noattack[room] = nil
     Bot.save_zone_rules(zone)
@@ -4479,40 +4509,9 @@ function Bot.noattack_room_clear(room)
   end
   if Bot.noAttack[room] then
     Bot.noAttack[room] = nil
-    Bot.save_noattack()
     cleared = true
   end
   return cleared
-end
-
--- перенос «не бить» из глобального noattack.lua в файл зоны (по её шагам)
-function Bot.migrate_noattack(zone, data)
-  if not (zone and data and Bot.noAttack) then return 0 end
-  local moved, rooms = 0, {}
-  for room, list in pairs(Bot.noAttack) do
-    if type(list) == "table" and zone_owns_room(data, room) then
-      for line in pairs(list) do
-        local key = Bot.mob_key(line)
-        if key ~= "" then
-          data.noattack = data.noattack or {}
-          local set = data.noattack[tostring(room)] or {}
-          data.noattack[tostring(room)] = set
-          if not set[key] then
-            set[key] = true
-            moved = moved + 1
-          end
-        end
-      end
-      rooms[#rooms + 1] = room
-    end
-  end
-  if moved == 0 then return 0 end
-  Bot.save_zone(zone, data)
-  for _, room in ipairs(rooms) do Bot.noAttack[room] = nil end
-  Bot.save_noattack()
-  Bot.echo("<gray>noattack → зона <cyan>" .. zone .. "<gray>: перенесено существ " ..
-    tostring(moved) .. " (комнат " .. tostring(#rooms) .. ")")
-  return moved
 end
 
 -- сервер отказал в атаке: это мирное/квестовое существо — больше его не бьём
@@ -4538,10 +4537,22 @@ function Bot.on_attack_refused()
     C.attempts = 0
     C.engagedAt = 0
     C.since = 0
+    -- отказ — ответ на уже отправленный удар: свежий блок не нужен, следующая
+    -- доступная цель в комнате бьётся сразу (первая уже помечена в noattack)
+    C.needRefresh = nil
+    C.refreshed = nil
+    C.lastCount = #C.mobs()
   end
   if Bot.state == "walk" and Bot.walk and Bot.walk.pulse then
     return Bot.walk.pulse()
   end
+end
+
+-- true — сервер ответил на наше «обл удалить», и мы ждём отправки повторного
+-- «обл созда»: сообщения «экземпляр уже есть» относятся к старому, не к новому
+function Bot.entry_retry_waiting()
+  return Bot.state == "entry" and Bot.entryRetry ~= nil and
+    Bot.entryRetry.phase == "delete"
 end
 
 -- экземпляр зоны уже существует: «… через 33 минуты 58 секунд» — не ждём
@@ -4551,11 +4562,67 @@ function Bot.on_zone_cooldown(name, when)
     Bot.dbg("[зона] экземпляр «" .. name .. "» уже есть: " .. when)
     return
   end
+  if Bot.entry_retry_waiting() then
+    Bot.dbg("[зона] «через " .. when .. "» пришло во время удаления — ждём «созда»")
+    return
+  end
   Bot.entryDeadline = 0
   Bot.warn("<orange>Экземпляр зоны «" .. name .. "» уже существует" ..
     (when ~= "" and (" (следующий через " .. when .. ")") or "") ..
     " — прохожу текущий")
   return Bot.walk_begin()
+end
+
+-- «Для вас уже создан активный экземпляр зоны 'X'.» — висит свой экземпляр
+-- (остался с прошлого прогона или его создал согрупник): удаляем и создаём
+-- заново. Попытка одна: если и второй раз не получилось — проходим существующий,
+-- чтобы не стоять на месте (проход стартует только после второй неудачи).
+function Bot.on_zone_already(name)
+  name = tostring(name or ""):gsub("^[%s'\"«»]+", ""):gsub("[%s'\"«»]+$", "")
+  if Bot.state ~= "entry" then
+    Bot.dbg("[зона] активный экземпляр «" .. name .. "» уже есть (состояние " ..
+      tostring(Bot.state) .. ") — не трогаем")
+    return
+  end
+  if Bot.entry_retry_waiting() then
+    Bot.dbg("[зона] «уже создан» пришло во время удаления — ждём «созда»")
+    return
+  end
+  if Bot.entryRetry then
+    Bot.warn("<orange>Экземпляр «" .. name ..
+      "» не удалился со второй попытки — прохожу существующий")
+    Bot.entryDeadline = 0
+    return Bot.walk_begin()
+  end
+  local del = Bot.entry_delete_command(Bot.entry)
+  if not del then
+    Bot.warn("<orange>Активный экземпляр «" .. name ..
+      "» уже есть, но в зоне нет entry.dir/via — удалить не могу, прохожу существующий")
+    Bot.entryDeadline = 0
+    return Bot.walk_begin()
+  end
+  local wait = tonumber(Bot.config.entryDeleteWait) or 2
+  Bot.entryRetry = { phase = "delete", at = Bot.now() }
+  -- таймаут прохода не должен сработать, пока идёт удаление и повторное создание
+  Bot.entryDeadline = Bot.now() + wait + (tonumber(Bot.config.entryWait) or 5)
+  Bot.echo("<orange>Экземпляр зоны «" .. name ..
+    "» уже есть — удаляю: <reset>" .. del)
+  if not Bot.send(del) then
+    Bot.entryRetry, Bot.entryDeadline = nil, 0
+    Bot.warn("<orange>Команда удаления не отправлена — прохожу существующий экземпляр")
+    return Bot.walk_begin()
+  end
+  Bot.later(wait, "пересоздание экземпляра зоны", function()
+    if Bot.state ~= "entry" then return end
+    local cur = Bot.entry
+    local create = cur and Bot.entry_command(cur, Bot.entryTryDiff)
+    if not create then return end
+    Bot.entryRetry = { phase = "create", at = Bot.now() }
+    Bot.entryDeadline = Bot.now() + (tonumber(Bot.config.entryWait) or 5)
+    Bot.echo("<gray>Пробую создать экземпляр заново: <reset>" .. create)
+    Bot.send(create)
+    if Bot.panelUpdate then Bot.panelUpdate() end
+  end)
 end
 
 -- описание шага маршрута для вывода
@@ -4570,7 +4637,7 @@ function Bot.info(zone)
   Bot.echo("<green>[Бот: " .. tostring(Bot.state) .. "]")
   Bot.echo("<gray>  HP/MP/MV: <reset>" .. tostring(Bot.hp) .. "/" .. tostring(Bot.mp) ..
     "/" .. tostring(Bot.mv) .. "<gray>   опыт: <reset>" .. tostring(Bot.exp) ..
-    "<gray>   монет: <reset>" .. tostring(Bot.money))
+    "<gray>   монет: <reset>" .. tostring(Bot.money_now()))
   Bot.echo("<gray>  комната: <cyan>" .. tostring(Bot.room.vnum) .. "<reset> " ..
     tostring(Bot.room.name) .. " <gray>выходы: <reset>" .. tostring(Bot.exits))
   if Bot.zone then
@@ -4583,7 +4650,7 @@ function Bot.info(zone)
     Bot.echo("<gray>  режим: <reset>" .. (R.mode == "list" and "список" or "все") ..
       "<gray> целей <reset>" .. tostring(Bot.count(R.kill)) ..
       "<gray> агрессоров <reset>" .. tostring(Bot.count(R.aggro)) ..
-      "<gray> не бью <reset>" .. tostring(Bot.count(R.noattack)))
+      "<gray> не бью <reset>" .. Bot.noattack_desc(R))
   end
   if Bot.resume and Bot.resume.zone then
     Bot.echo("<gray>  продолжение: <cyan>" .. tostring(Bot.resume.zone) ..
@@ -4610,7 +4677,7 @@ function Bot.info(zone)
         (data.mode == "list" and "список" or "все") ..
         "<gray>, целей " .. tostring(Bot.count(data.kill)) ..
         ", агрессоров " .. tostring(Bot.count(data.aggro)))
-      local entry = data.entry or (data.transit and { vnum = data.transit.vnum })
+      local entry = data.entry
       Bot.echo("<gray>    вход: <reset>" .. Bot.entry_desc(entry))
       local reqs = Bot.requires_desc(data)
       if reqs ~= "" then
@@ -4699,6 +4766,10 @@ function Bot.command(cmd, arg)
   end
 
   if cmd == "круг" then
+    if Bot.state == "record" and args[1] ~= "стоп" then
+      Bot.warn("Идёт запись — сначала <yellow>.бот запись стоп")
+      return
+    end
     local L = Bot.loop or { list = {}, idx = 0, deleteAt = {} }
     Bot.loop = L
     L.deleteAt = L.deleteAt or {}
@@ -4816,16 +4887,6 @@ function Bot.command(cmd, arg)
     return Bot.instance_query("show")
   end
 
-  if cmd == "репоп" then
-    Bot.warn("<orange>«.бот репоп» объединён с «.бот круг» — использую круг")
-    -- старый fallback-период в минутах больше не нужен: таймеры берутся из «обл»
-    if args[1] == "+" and tonumber(args[#args] or "") then
-      table.remove(args, #args)
-      arg = table.concat(args, " ")
-    end
-    return Bot.command("круг", arg)
-  end
-
   if cmd == "маршрут" then
     local zone = args[1] or Bot.zone
     if not zone then Bot.warn("Укажите зону: <yellow>.бот маршрут «зона»") return end
@@ -4907,8 +4968,7 @@ function Bot.command(cmd, arg)
     end
     Bot.echo("<green>Существа <gray>(" .. table.concat(parts, ", ") .. ")")
     local first = Bot.combat and Bot.combat.mobs and Bot.combat.mobs()[1]
-    Bot.echo("<gray>  атака: <reset>" ..
-      Bot.attack_desc(first and Bot.target_number(first.index) or nil))
+    Bot.echo("<gray>  атака: <reset>" .. Bot.attack_desc())
     if #players > 0 then
       Bot.echo("<gray>  игроки (не бьются):")
       for _, name in ipairs(players) do
@@ -4958,7 +5018,7 @@ function Bot.command(cmd, arg)
     elseif scope == "record" then
       Bot.echo("<gray>  попадёт в файл зоны при «запись стоп»")
     else
-      Bot.echo("<gray>  файл: " .. Bot.noattack_path())
+      Bot.echo("<gray>  комната вне маршрута зоны — пометка только до перезапуска профиля")
     end
     return
   end
@@ -4985,7 +5045,7 @@ function Bot.command(cmd, arg)
         (R.mode == "list" and "список" or "все") ..
         "<gray>, целей " .. tostring(Bot.count(R.kill)) ..
         ", агрессоров " .. tostring(Bot.count(R.aggro)) ..
-        ", не бью " .. tostring(Bot.count(R.noattack)))
+        ", не бью " .. Bot.noattack_desc(R))
       Bot.echo("<gray>  сменить: <yellow>.бот режим все|список")
       return
     end
@@ -5024,70 +5084,6 @@ function Bot.command(cmd, arg)
     if data.mode == "list" and Bot.count(data.kill) == 0 then
       Bot.warn("<orange>Список целей пуст: при проходе пометьте мобов <yellow>.бот бить")
     end
-    return
-  end
-
-  if cmd == "атака" then
-    local sub = args[1]
-    local function rest_arg()
-      local text = Bot.trim(arg:match("^%S+%s+(.*)$") or "")
-      text = text:gsub('^"(.*)"$', "%1")
-      return (text:gsub("^«(.*)»$", "%1"))
-    end
-    local function set_cfg(cfg)
-      Bot.attack = cfg
-      if Bot.save_attack() then
-        Bot.echo("<green>Атака: <reset>" .. Bot.attack_desc())
-      end
-    end
-    if sub == nil then
-      Bot.echo("<green>Способ атаки: <reset>" .. Bot.attack_desc())
-      Bot.echo("<gray>  .бот атака botkill              <reset>- дефолт: свой удар (sow.getAttack()+sow.sendWithClear())")
-      Bot.echo("<gray>  .бот атака alias «имя»          <reset>- любой другой алиас профиля")
-      Bot.echo("<gray>  .бот атака команда «шаблон»     <reset>- %n = номер первой цели")
-      Bot.echo("<gray>  .бот атака lua «код»            <reset>- код на Lua, доступны Bot и target")
-      Bot.echo("<gray>  .бот атака сброс                <reset>- вернуть botkill")
-      Bot.echo("<gray>  файл: <reset>" .. Bot.attack_path())
-      return
-    end
-    local mode = tostring(sub):lower()
-    if mode == "-" or mode == "сброс" or mode == "дефолт" or mode == "botkill" then
-      return set_cfg(Bot.attack_default())
-    end
-    if mode == "alias" or mode == "алиас" then
-      local name = rest_arg()
-      if name == "" then
-        Bot.warn("Формат: <yellow>.бот атака alias «имя алиаса»")
-        return
-      end
-      if type(rawget(_G, "exists")) == "function" and exists(name, "alias") == 0 then
-        Bot.warn("<orange>Алиаса «" .. name .. "» в профиле нет — бот будет слать kill <номер>")
-      end
-      return set_cfg({ mode = "alias", alias = name })
-    end
-    if mode == "команда" or mode == "ком" or mode == "command" then
-      local tmpl = rest_arg()
-      if tmpl == "" then
-        Bot.warn("Формат: <yellow>.бот атака команда «убить %n» <gray>(%n — номер первой цели)")
-        return
-      end
-      return set_cfg({ mode = "command", template = tmpl })
-    end
-    if mode == "lua" then
-      local code = rest_arg()
-      if code == "" then
-        Bot.warn("Формат: <yellow>.бот атака lua «код» <gray>(доступны Bot и target)")
-        return
-      end
-      local loader = loadstring or load
-      local fn, err = loader("local Bot, target = ...; " .. code, "=bot/attack.lua")
-      if not fn then
-        Bot.warn("<orange>Код не компилируется: " .. tostring(err))
-        return
-      end
-      return set_cfg({ mode = "lua", code = code })
-    end
-    Bot.warn("Неизвестный способ «" .. mode .. "». Пример: <yellow>.бот атака команда kill %n")
     return
   end
 
@@ -5189,6 +5185,14 @@ function Bot.arm_triggers()
       Bot.safe("кулдаун", Bot.on_zone_cooldown,
         matches and matches[2] or "", matches and matches[3] or "")
     end)
+  -- висит свой экземпляр: «Для вас уже создан активный экземпляр зоны 'X'.» —
+  -- удаляем и создаём заново (одна попытка), см. Bot.on_zone_already
+  T.zoneAlready = tempRegexTrigger(
+    "^Для вас уже создан активный экземпляр зоны (.+)\\.$",
+    function()
+      Bot.safe("экземпляр уже создан", Bot.on_zone_already,
+        matches and matches[2] or "")
+    end)
   -- сервер запретил атаку: мирное/квестовое существо — запоминаем и больше не бьём
   T.refused = tempRegexTrigger("^Ваши убеждения не позволяют вам сделать этого",
     function() Bot.safe("отказ атаки", Bot.on_attack_refused) end)
@@ -5207,6 +5211,7 @@ end
 -- body — функция(matches) -> команда | nil (строка кода тоже поддерживается);
 -- send — шаблон: $имя подставляется из matches[имя] (named-группы PCRE);
 -- room — фильтр комнаты (у каждого правила свой); once — один раз за проход.
+-- pause — пауза после отправленной команды, сек (по умолчанию Bot.config.waitAfterTrigger).
 -- local в начале файла общий для body-функций (замыкания) и сохраняет значения
 -- между .бот старт / .бот продолжить, пока текст файла не изменился.
 -- Строковый body файловых local не видит: он компилируется отдельно.
@@ -5244,7 +5249,14 @@ end
 -- сработал триггер: проверяем состояние/комнату и отправляем команду
 function Bot.zone_trigger_fire(rule)
   if Bot.state ~= "walk" or Bot.paused then return false end
+  if rule.once and rule._fired then return false end
   if rule.room ~= nil and Bot.vnum() ~= tostring(rule.room) then return false end
+  -- once расходуем только на реально подошедшем срабатывании (не на отказе
+  -- по комнате/паузе/состоянию): иначе триггер исчезал бы, не отправив команду
+  if rule.once then rule._fired = true end
+  -- body может отправить команду сам (Bot.send) и вернуть nil: пауза нужна
+  -- и в этом случае, поэтому считаем отправки, а не только cmd.
+  local sends = Bot.sendCount or 0
   local cmd
   if type(rule.send) == "string" and rule.send ~= "" then
     cmd = Bot.zone_trigger_send(rule)
@@ -5268,9 +5280,20 @@ function Bot.zone_trigger_fire(rule)
     cmd = result
   end
   cmd = Bot.trim(cmd or "")
-  if cmd == "" then return false end
-  Bot.dbg("[триггеры] " .. cmd)
-  return Bot.send(cmd)
+  local sent = false
+  if cmd ~= "" then
+    Bot.dbg("[триггеры] " .. cmd)
+    sent = Bot.send(cmd)
+  end
+  if sent or (Bot.sendCount or 0) ~= sends then
+    -- Сервер выполняет команду из очереди. Атака и действия бота идут через
+    -- sow.sendWithClear() и начинаются с «очистить» — без паузы оно снимает
+    -- только что отправленную команду триггера, и квестовый шаг пропадает.
+    -- Пауза держит W.pulse (ход/бой), пока команда не выполнится.
+    local sec = tonumber(rule.pause) or tonumber(Bot.config.waitAfterTrigger) or 1
+    if sec > 0 then Bot.wait(sec) end
+  end
+  return sent
 end
 
 function Bot.disarm_zone_triggers()
@@ -5286,6 +5309,8 @@ function Bot.arm_zone_triggers()
   if type(list) ~= "table" or #list == 0 then return end
   for _, rule in ipairs(list) do
     if type(rule) == "table" and type(rule.regex) == "string" and rule.regex ~= "" then
+      -- новый проход — once снова можно сработать один раз
+      rule._fired = nil
       -- body-строку компилируем заранее: ошибка видна сразу, а не в бою
       if type(rule.body) == "string" and rule.body ~= "" then
         if not zone_trigger_body_fn(rule) and rule._bodyErr then
@@ -5293,9 +5318,10 @@ function Bot.arm_zone_triggers()
             "»: " .. tostring(rule._bodyErr))
         end
       end
+      -- once реализуем сами в zone_trigger_fire: встроенный expiry Mudlet
+      -- снимал триггер даже при отказе по комнате/паузе/состоянию
       local ok, id = pcall(tempRegexTrigger, rule.regex,
-        function() Bot.safe("триггеры", Bot.zone_trigger_fire, rule) end,
-        rule.once and 1 or nil)
+        function() Bot.safe("триггеры", Bot.zone_trigger_fire, rule) end)
       if ok and type(id) == "number" and id > 0 then
         Bot.zoneTriggers[#Bot.zoneTriggers + 1] = id
       else
@@ -5315,8 +5341,7 @@ function Bot.arm_events()
     function(_, cmd) Bot.safe("запись хода", Bot.record_on_send, cmd) end)
   H.protocol = registerAnonymousEventHandler("sysProtocolEnabled",
     function(_, protocol) Bot.safe("MSDP", Bot.on_protocol, protocol) end)
-  local vars = { "HEALTH", "HEALTH_MAX", "MANA", "MANA_MAX", "MOVEMENT", "MOVEMENT_MAX",
-                 "EXPERIENCE", "MONEY" }
+  local vars = Bot.msdp_vars
   for _, name in ipairs(vars) do
     local var = name
     H["msdp" .. var] = registerAnonymousEventHandler("msdp." .. var,
@@ -5326,9 +5351,8 @@ end
 
 function Bot.on_protocol(protocol)
   if protocol ~= "MSDP" then return end
-  local vars = { "ROOM", "HEALTH", "HEALTH_MAX", "MANA", "MANA_MAX", "MOVEMENT",
-                 "MOVEMENT_MAX", "EXPERIENCE", "MONEY" }
-  for _, v in ipairs(vars) do sendMSDP("REPORT", v) end
+  sendMSDP("REPORT", "ROOM")
+  for _, v in ipairs(Bot.msdp_vars) do sendMSDP("REPORT", v) end
   Bot.dbg("[msdp] подписка на переменные")
 end
 
@@ -5368,6 +5392,13 @@ function Bot.tick(generation)
   if generation ~= Bot.gen then return end
   Bot.record_expire()
 
+  -- низкое HP — стоп в любом активном состоянии (transit/entry/walk), не на паузе
+  if Bot.running() and not Bot.paused and Bot.hp_critical() then
+    Bot.fail("HP " .. tostring(Bot.hp) .. "/" .. tostring(Bot.hpMax) ..
+      " ниже порога — останавливаюсь")
+    return
+  end
+
   -- блок комнаты в ответ на look не пришёл — не ждём дольше lookWait
   if Bot.lookPending and Bot.now() >= Bot.lookPending then
     Bot.dbg("[room] блок комнаты после look не пришёл — продолжаю")
@@ -5380,7 +5411,7 @@ function Bot.tick(generation)
     if Bot.walk and Bot.walk.pulse then Bot.walk.pulse() end
   end
 
-  if Bot.state == "transit" then
+  if Bot.state == "transit" and not Bot.blind then
     if Bot.entryTarget and Bot.vnum() == Bot.entryTarget then
       Bot.entry_begin()
     elseif Bot.deadline > 0 and Bot.now() > Bot.deadline then
@@ -5393,7 +5424,7 @@ function Bot.tick(generation)
           -- бежим заново; transit_run сам сбросит блок при успехе
           Bot.transit_run(nil)
         end
-      elseif not (sow.MudMapper and sow.MudMapper.walking) then
+      elseif not (type(sow) == "table" and sow.MudMapper and sow.MudMapper.walking) then
         -- спидвок завершился (таймаут/обрыв), а мы всё ещё не на клетке входа
         -- (аггро без боевого промпта, лаг, дверь): догоняем (cooldown + лимит)
         Bot.transit_run(nil)
@@ -5415,19 +5446,17 @@ function Bot.tick(generation)
 
   if Bot.state == "walk" and not Bot.paused then
     if Bot.combat and Bot.combat.check_timeout then Bot.combat.check_timeout() end
-    if Bot.hp_critical() then
-      Bot.fail("HP " .. tostring(Bot.hp) .. "/" .. tostring(Bot.hpMax) ..
-        " ниже порога — останавливаюсь")
-      return
-    end
     if Bot.blind then
       -- ждём прозрения (попытки снятия — в Bot.blind_tick)
     elseif Bot.rest_tick() then
       -- отдыхаем: маршрут ждёт, пока не наберём выносливость
     elseif Bot.expect and Bot.deadline > 0 and Bot.now() > Bot.deadline then
       if Bot.walk and Bot.walk.timeout then Bot.walk.timeout() end
-    elseif not Bot.expect and not Bot.waiting() and not Bot.battle then
-      if Bot.room_fight_wait() then
+    elseif not Bot.expect and not Bot.waiting() then
+      if Bot.battle then
+        -- в бою маршрут стоит, но если бой застал вход в комнату — бьём её цели
+        if not Bot.lookPending and Bot.walk and Bot.walk.pulse then Bot.walk.pulse() end
+      elseif Bot.room_fight_wait() then
         -- в комнате ещё дерутся (наш таргет пропал): обновляем её изредка
         Bot.room_fight_probe()
       elseif not Bot.lookPending then
@@ -5448,54 +5477,28 @@ end
 -- ===================== инициализация =====================
 
 function Bot.init()
-  -- чистка API прошлых версий: скрипт перезапускается в живом профиле, а старые
-  -- глобальные функции остаются в Lua-состоянии (лор и эвристика имён удалены)
-  Bot.mob_name = nil
-  Bot.load_lore = nil
-  Bot.lore_path = nil
-  Bot.loreCache = nil
-  Bot.mob_verb_endings = nil
-  Bot.mob_adverbs = nil
-  Bot.looks_like_verb = nil
-  Bot.neverAttack = nil
-  Bot.load_never_attack = nil
-  Bot.save_never_attack = nil
-  Bot.never_attack_path = nil
-  Bot.transit = nil
-  Bot.transitTarget = nil
-  Bot.load_transit = nil
-  -- репопы работают в круге зон (Bot.circle_tick): поля repop_* не используются
-  Bot.repop = nil
-  Bot.repop_add = nil
-  Bot.repop_del = nil
-  Bot.repop_info = nil
-  Bot.repop_tick = nil
-  Bot.repop_start_ready = nil
-  Bot.repop_apply_instances = nil
-  Bot.repop_drop = nil
-  Bot.loop_next = nil
-  -- двери открывает профиль: настройки doorRetryLimit/doorRetryDelay, поле doorOpen не используется
-  Bot.config.doorOpen = nil
-  -- ожидание look после боя — Bot.lookPending; поле afterLook не используется
-  Bot.afterLook = nil
   -- кэши маршрутов/правил: скрипт перезапускается в живом Lua, файлы могли
   -- измениться руками — читаем заново
   Bot.zones = {}
   Bot.rulesCache = {}
+  -- перезагрузка скрипта в живом Lua не должна терять правила идущего прохода:
+  -- его маршрут остаётся в Bot.route, возвращаем его в кеш активной зоны
+  if Bot.zone and type(Bot.route) == "table" then
+    Bot.zones[Bot.zone] = Bot.route
+  end
   Bot.instances = {}
   Bot.instancesAt = 0
   Bot.instanceQuery = nil
   Bot.instance_probe_reset()
-  -- старые настройки: "auto" больше не откатывается в текст — моб только красный
-  if Bot.config.mobSource == "auto" then Bot.config.mobSource = "color" end
   Bot.probe_reset()
   Bot.arm_triggers()
   Bot.arm_events()
   Bot.ensure_dir(Bot.base_dir() .. "/zones")
-  Bot.load_attack()
-  Bot.load_noattack()
   -- подписка на MSDP: sysProtocolEnabled мог пройти задолго до загрузки скриптов
   if sendMSDP then Bot.on_protocol("MSDP") end
+  -- значения, пришедшие до загрузки скриптов, уже лежат в таблице msdp: событие
+  -- msdp.<VAR> поднимается только при изменении, поэтому читаем их сразу
+  for _, name in ipairs(Bot.msdp_vars) do Bot.on_msdp_var(name) end
   -- и сразу читаем текущую комнату, чтобы VNUM/название были не пустыми
   Bot.on_msdp_room()
   -- бой определяет профильный триггер статусной строки (sowvar.is_fighting/sowvar.target):

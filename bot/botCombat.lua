@@ -3,13 +3,12 @@
 -- order: 3
 -- active: yes
 -- =====================================================================
--- BotCombat — бой на клетке: атака мобов ПО НОМЕРУ (botkill)
+-- BotCombat — бой на клетке: атака мобов ПО НОМЕРУ (удар профиля)
 -- =====================================================================
 -- Существа в комнате нумеруются по порядку входа: я №1, дальше согрупники,
 -- петы, и только потом мобы, которые были здесь до нас. Поэтому первый
 -- «до-наш» моб — group_count + pet_count + 1: ровно это считает getTargets()
--- в autoAttack.lua, и ровно это отправляет режим атаки «botkill»
--- (sendWithClear(getAttack())).
+-- в autoAttack.lua, и ровно это отправляет бот (sendWithClear(getAttack())).
 --
 -- Значит, имена мобов боту не нужны. Он решает только одно: есть ли в
 -- комнате существо, которое не игрок. Игроки отличаются от мобов лишь по
@@ -21,7 +20,7 @@
 --   list — бить только kill и aggro (агрессоры учатся по «напал на вас»).
 -- Новую цель в list-зоне добавляет .бот бить: ручная атака запоминает имя.
 --
--- Способ атаки настраивается (.бот атака): botkill | alias | command | lua,
+-- Удар всегда через профиль: sow.getAttack() + sow.sendWithClear(),
 -- см. раздел «способ атаки» в BotCore.
 --
 -- Зависимости: BotCore.
@@ -33,7 +32,7 @@ Bot.combat = Bot.combat or {}
 local C = Bot.combat
 
 -- существа комнаты: { index, line, name, player }
--- name = строка как есть (по ней не бьём: цель считается номером через botkill).
+-- name = строка как есть (по ней не бьём: цель считается номером через удар профиля).
 -- player — «свой» из sowvar.assist_who (Bot.is_protected); флаг «в комнате игрок»
 -- ставит BotCore при разборе блока (Bot.playerInRoom), здесь его не трогаем.
 function C.creatures()
@@ -78,20 +77,6 @@ function C.mobs()
   return out
 end
 
--- сколько существ в комнате всего (без игроков) — для диагностики
-function C.mob_total()
-  local n = 0
-  for _, c in ipairs(C.creatures()) do
-    if not c.player then n = n + 1 end
-  end
-  return n
-end
-
--- номер k-го моба в игре (k = 1 — первый моб, который был тут до нас)
-function C.target_number(k)
-  return Bot.target_number(k)
-end
-
 -- сброс попыток при смене комнаты
 function C.sync_room()
   local vnum = Bot.vnum()
@@ -101,22 +86,55 @@ function C.sync_room()
     C.skipRoom = nil
     C.refreshed = nil
     C.attacked = false
+    C.needRefresh = nil
+    C.lastCount = nil
+    C.battleTryAt = nil
   end
 end
 
+-- свежий блок комнаты (Bot.commit_packet): список целей обновлён.
+-- Если целей стало меньше — это прогресс, сбрасываем счётчик неудачных попыток.
+function C.on_room_block()
+  if Bot.state ~= "walk" then return end
+  C.sync_room()
+  C.needRefresh = nil
+  C.refreshed = nil
+  local n = #C.mobs()
+  if C.lastCount and n < C.lastCount then
+    C.attempts = 0
+    Bot.dbg("[combat] целей стало меньше (" .. tostring(C.lastCount) .. " -> " ..
+      tostring(n) .. ") — попытки сброшены")
+  elseif n == 0 then
+    C.attempts = 0
+  end
+  C.lastCount = n
+end
+
+-- бой окончился: перед следующим решением нужен свежий блок комнаты
+function C.on_battle_end()
+  if Bot.state ~= "walk" then return end
+  C.needRefresh = true
+  C.refreshed = nil
+end
+
 function C.should_fight()
-  if Bot.paused or Bot.in_battle() then return false end
+  if Bot.paused then return false end
   C.sync_room()
   if C.skipRoom and C.skipRoom == C.room then return false end
-  -- один botkill на комнату: количество мобов не повод бить ещё раз
-  if C.attacked then
-    Bot.dbg("[combat] в комнате уже били — второй раз не бьём")
-    return false
+  if Bot.in_battle() then
+    -- бой уже идёт (начался при входе в комнату или продолжается): бьём один
+    -- раз за комнату, пока не отправляли удар и не ждём свежий блок
+    if C.attacked or C.needRefresh then return false end
+    -- после неудачной попытки в бою не долбим чаще combatGrace
+    if C.battleTryAt and
+       (Bot.now() - C.battleTryAt) < (Bot.config.combatGrace or 2) then
+      return false
+    end
   end
   if C.pending() then return false end
   local mobs = C.mobs()
   if #mobs == 0 then return false end
-  -- опциональный предохранитель; в группе он не нужен: botkill пропускает
+  -- опциональный предохранитель; в группе он не нужен: удар по номеру пропускает
   -- согрупников по group_count, поэтому по умолчанию выключен
   if Bot.config.skipFightWithPlayer and Bot.playerInRoom then return false end
   return true
@@ -129,7 +147,7 @@ function C.pending()
   return (Bot.now() - C.engagedAt) < (Bot.config.combatGrace or 2)
 end
 
--- одна атака текущим способом (.бот атака); true — команда ушла
+-- одна атака (sow.getAttack()+sow.sendWithClear()); true — команда ушла
 -- first — конкретное существо (ручная атака), иначе первая цель зоны
 function C.attack(first)
   if Bot.paused then return false end
@@ -153,25 +171,59 @@ function C.attack(first)
 end
 
 function C.engage()
-  if Bot.paused or Bot.in_battle() then return end
+  if Bot.paused then return end
   C.sync_room()
-  if C.attacked then return end
-
   if #C.mobs() == 0 then return end
 
+  -- бой уже идёт (начался при входе в комнату): не ждём его конца и не шлём
+  -- повторный удар — один удар профиля за комнату, дальше добивание после
+  -- боя/свежего блока обычным путём
+  if Bot.in_battle() then
+    if C.attacked or C.needRefresh then return false end
+    if C.battleTryAt and
+       (Bot.now() - C.battleTryAt) < (Bot.config.combatGrace or 2) then
+      return false
+    end
+    if not C.attack() then
+      C.battleTryAt = Bot.now()
+      Bot.dbg("[combat] атака в бою не отправлена, жду промпт")
+      return false
+    end
+    C.needRefresh = true
+    C.refreshed = nil
+    return true
+  end
+
   -- в комнате уже идёт бой (наш таргет пропал, партнёры дерутся): повторно не
-  -- бьём — первый botkill ушёл при входе, дальше ассистит профиль («пом»)
-  if (C.attempts or 0) > 0 and Bot.room_fight_wait and Bot.room_fight_wait() then
-    C.attempts = 0
+  -- бьём — первый удар ушёл при входе, дальше ассистит профиль («пом»)
+  if C.attacked and Bot.room_fight_wait and Bot.room_fight_wait() then
     Bot.dbg("[combat] в комнате идёт бой — повторную атаку не шлём")
     return false
   end
 
-  -- цели могли умереть, а список устарел (тогда летят удары «в пустоту»):
-  -- перед повторной попыткой один раз обновляем комнату
-  if (C.attempts or 0) > 0 and not Bot.battle and not C.refreshed then
+  -- После удара/боя цели могли умереть, а список устарел: обязательно ждём
+  -- свежий блок комнаты, чтобы добить оставшихся, а не бить по старому списку.
+  if C.needRefresh then
+    if Bot.lookPending and Bot.now() < Bot.lookPending then return true end
+    if not C.refreshed then
+      C.refreshed = true
+      Bot.dbg("[combat] обновляю комнату (look краткий)")
+      Bot.send("look краткий")
+      return true
+    end
+    -- look не принёс свежего блока (таймаут): считаем попытку неудачной
+    C.attempts = (C.attempts or 0) + 1
+    C.refreshed = nil
+    if C.attempts > 3 then
+      C.skipRoom = C.room
+      C.needRefresh = nil
+      Bot.warn("<orange>Не добил мобов в " .. tostring(C.room) ..
+        " — иду дальше, вернусь на обратном пути")
+      return Bot.walk and Bot.walk.pulse and Bot.walk.pulse()
+    end
     C.refreshed = true
-    Bot.dbg("[combat] боя нет — обновляю комнату (look краткий)")
+    Bot.dbg("[combat] свежий блок не пришёл — повторяю look (" ..
+      tostring(C.attempts) .. "/3)")
     Bot.send("look краткий")
     return true
   end
@@ -192,6 +244,9 @@ function C.engage()
     Bot.dbg("[combat] атака не отправлена, жду промпт")
     return false
   end
+  -- после удара нужен свежий блок комнаты перед следующим решением
+  C.needRefresh = true
+  C.refreshed = nil
   return true
 end
 

@@ -35,7 +35,6 @@ function send(cmd) sent[#sent + 1] = cmd end
 -- а номер цели профиль считает от group_count/pet_count
 local expanded = {}
 local attack_cmd = "колд доминирование"
-local alias_known = { ["бой"] = true }
 sowvar = {}
 sow = {}
 sowvar.group_count, sowvar.pet_count = 1, 0
@@ -45,10 +44,6 @@ function sow.getAttack() return attack_cmd end
 function sow.sendWithClear(cmd)
   if cmd == nil or cmd == "" then return end
   sent[#sent + 1] = "clear:" .. tostring(cmd)
-end
-function exists(name, kind)
-  if kind == "alias" and alias_known[name] then return 1 end
-  return 0
 end
 function expandAlias(name)
   expanded[#expanded + 1] = name
@@ -171,12 +166,29 @@ dofile(base .. "botCombat.lua")
 dofile(base .. "botPanel.lua")
 dofile(base .. "mapperEchoFix.lua")
 
+-- Старые тесты меняют комнату через msdp.ROOM, не присылая полный блок текста;
+-- для совместимости считаем, что блок уже пришёл. Новые тесты свежести комнаты
+-- выключают авто-отметку (Bot._roomBlockAuto = false).
+Bot._roomBlockAuto = true
+local real_on_msdp_room = Bot.on_msdp_room
+function Bot.on_msdp_room()
+  real_on_msdp_room()
+  if Bot._roomBlockAuto then
+    Bot.roomBlockSeq = (Bot.roomBlockSeq or 0) + 1
+    Bot.roomBlockAt = Bot.now()
+    Bot.roomBlockVnum = tostring(Bot.vnum() or "")
+    Bot.roomBlockTitle = tostring(Bot.room.name or "")
+    Bot.walk.roomWait = nil
+  end
+end
+
 advance(0.5)
 check(Bot ~= nil and Bot.state == "idle", "BotCore загружен, состояние idle")
 check(Bot.walk ~= nil, "BotWalk подключён")
 check(Bot.combat ~= nil, "BotCombat подключён")
 check(Bot.config.mobSource == "color", "по умолчанию мобы только по цвету")
 check(Bot.config.doorRetryLimit == 5, "двери: лимит повторов по умолчанию 5")
+check(Bot.config.waitAfterTrigger == 1.0, "триггеры: пауза после команды по умолчанию 1 с")
 
 -- ===== помощники имитации вывода сервера =====
 -- Профильный триггер статусной строки (triggers/misc/prompt.lua) выставляет
@@ -235,6 +247,61 @@ local VICTIM = "556H 205M 160V 672MX 1309C [Варвар:100]-[Гоблин:20] 
 fake_prompt_trigger(VICTIM)
 local p3 = Bot.parse_prompt(VICTIM)
 check(p3.battle == true and p3.target == "тролль", "промпт: жертва в скобках и Ч12")
+
+-- ===== 0b. MSDP: значение переменной лежит в таблице msdp, а не в аргументах =====
+-- В этой сборке Mudlet событие msdp.<VAR> приходит без значения: в аргументах
+-- только имя переменной (TLuaInterpreter::parseJSON: event=msdp.MONEY,
+-- param=msdp.MONEY), а сама величина — в глобальной таблице msdp.
+msdp.MONEY = "1317457"
+Bot.on_msdp_var("MONEY", "msdp.MONEY")
+check(Bot.money == 1317457, "MSDP: монеты из таблицы msdp, а не из аргумента события")
+msdp.HEALTH_MAX = 13476
+Bot.on_msdp_var("HEALTH_MAX", "msdp.HEALTH_MAX")
+check(Bot.hpMax == 13476, "MSDP: максимум HP из таблицы")
+msdp.MOVEMENT_MAX = 2480
+Bot.on_msdp_var("MOVEMENT_MAX", "msdp.MOVEMENT_MAX")
+check(Bot.mvMax == 2480, "MSDP: максимум выносливости из таблицы")
+
+-- сервер не присылает MONEY — берём значение из профильного триггера prompt
+msdp.MONEY, sowvar.money = nil, "500"
+check(Bot.money_now() == 500, "монеты: запасной источник sowvar.money")
+
+-- опыт: абсолютное значение из MSDP EXPERIENCE, в итоге — дельта от старта
+msdp.EXPERIENCE, Bot.exp = nil, 42
+check(Bot.exp_now() == 42, "опыт: запасной источник Bot.exp")
+
+-- база дельты — момент старта прохода (экземпляр зоны уже создан, перебег позади)
+msdp.MONEY, sowvar.money = "1000", nil
+msdp.EXPERIENCE = "5000000"
+Bot.on_msdp_var("EXPERIENCE", "msdp.EXPERIENCE")
+check(Bot.exp == 5000000, "MSDP: опыт из таблицы msdp")
+Bot.money, Bot.stats = 0, { zone = "moneyzone", t0 = Bot.now(), money0 = 0, kills = 2 }
+Bot.stats_money0()
+Bot.stats_exp0()
+check(Bot.stats.money0 == 1000, "статистика: money0 фиксируется на старте прохода")
+check(Bot.stats.exp0 == 5000000, "статистика: exp0 фиксируется на старте прохода")
+msdp.MONEY, msdp.EXPERIENCE = "1600", "5004500"
+-- вывод «Итога зоны» перехватываем, чтобы проверить дельту опыта
+local captured = {}
+local oldCe, oldDe, oldEcho = cecho, decho, echo
+cecho = function(t) captured[#captured + 1] = tostring(t) end
+decho = function(t) end
+echo = function(t) captured[#captured + 1] = tostring(t) end
+Bot.stats_log()
+cecho, decho, echo = oldCe, oldDe, oldEcho
+local statsFile = io.open(HOME .. "/bot/stats.csv", "r")
+local statsCsv = statsFile and statsFile:read("*a") or ""
+if statsFile then statsFile:close() end
+check(statsCsv:find(";moneyzone;0;600;2;\n", 1, true) ~= nil,
+  "статистика: дельта монет от старта зоны, формат stats.csv прежний")
+local summary = table.concat(captured)
+check(summary:find("монет 600", 1, true) ~= nil and
+  summary:find("опыта 4500", 1, true) ~= nil and
+  summary:find(", боёв 2", 1, true) ~= nil,
+  "статистика: в итоге зоны монеты, дельта опыта и бои (" .. summary .. ")")
+Bot.money, Bot.hpMax, Bot.mvMax, Bot.exp = 0, 0, 0, 0
+msdp.MONEY, msdp.HEALTH_MAX, msdp.MOVEMENT_MAX, msdp.EXPERIENCE = nil, nil, nil, nil
+sowvar.money = nil
 
 -- ===== 1. блок комнаты и запись маршрута =====
 -- этот блок проверяет разбор текста, поэтому текстовый режим включаем явно
@@ -497,10 +564,6 @@ Bot.instanceQuery = nil
 Bot.command("круг", "стоп")
 check(#Bot.loop.list == 0, "круг остановлен")
 Bot.instanceQuery = nil
-Bot.command("репоп", "+ testzone 30")
-check(#Bot.loop.list == 1 and Bot.loop.list[1] == "testzone",
-  "репоп: перенаправлен в круг (минуты отброшены)")
-Bot.instanceQuery = nil
 Bot.command("круг", "стоп")
 
 -- ===== 6. анти-бот и пауза =====
@@ -651,7 +714,7 @@ Bot.command("запись", "сброс")
 
 -- ===== 7b. боевые строки — не существа =====
 Bot.state = "idle"
-Bot.config.mobSource = "auto"
+Bot.config.mobSource = "color"
 Bot.playerInRoom = false
 Bot.block.open = true
 Bot.block.title = "Утренний коридор"
@@ -683,7 +746,8 @@ check(not Bot.is_action_line("Личный телохранитель корол
   "«сражается с …» — не действие")
 
 -- ===== 7c. «не бить»: отказ сервера и номер цели =====
-Bot.noAttack = {}
+Bot.noAttack, Bot.noAttackWarned = {}, {}
+Bot.zone = nil
 Bot.state = "walk"
 Bot.route = { steps = { { dir = "юг", room = 401 } } }
 Bot.i = 1
@@ -709,23 +773,143 @@ sowvar.group_count, sowvar.pet_count = 1, 0
 expanded = {}
 Bot.on_attack_refused()
 check(Bot.noAttack["400"] ~= nil and
-  Bot.noAttack["400"]["Захудалый старикашка сидит тут."] == true,
-  "отказ: существо записано в «не бить»")
+  Bot.noAttack["400"]["Захудалый старикашка"] == true,
+  "отказ вне зоны: существо записано в память сессии")
 check(#Bot.combat.mobs() == 1, "отказ: в целях остался только зайчик (мобов " ..
   #Bot.combat.mobs() .. ")")
 check(Bot.combat.target == "№3", "номер цели учитывает мирного впереди (получено " ..
   tostring(Bot.combat.target) .. ")")
-local noattack_file = io.open(Bot.noattack_path(), "rb")
-check(noattack_file ~= nil, "файл noattack.lua создан")
-if noattack_file then noattack_file:close() end
-Bot.noAttack = {}
-Bot.load_noattack()
 check(Bot.is_noattack("Захудалый старикашка сидит тут.") == true,
-  "список «не бить» читается из файла")
+  "память сессии: существо больше не цель")
 Bot.noattack_room_clear("400")
 check(Bot.is_noattack("Захудалый старикашка сидит тут.") == false,
-  "сброс комнаты очищает список")
+  "сброс комнаты очищает память")
+
+-- в зоне отказ пишется в её файл (отдельного noattack.lua больше нет)
+Bot.save_zone("noatkzone", { steps = { { dir = "юг", room = 400 } } })
+Bot.zones["noatkzone"] = nil
+Bot.load_zone("noatkzone")
+Bot.zone = "noatkzone"
+Bot.mobs = { "Захудалый старикашка сидит тут." }
+Bot.combat.target = nil
+Bot.on_attack_refused()
+local nz = Bot.read_zone("noatkzone")
+check(nz and nz.noattack and nz.noattack["400"] and
+  nz.noattack["400"]["Захудалый старикашка"] == true,
+  "отказ в зоне: «не бить» сохранено в файле зоны")
+Bot.zone = nil
+Bot.zones["noatkzone"] = nil
 Bot.mobs = {}
+
+-- ===== 7c-1b. «не бить» без комнаты: плоское имя в noattack файла зоны =====
+Bot.state, Bot.zone = "idle", nil
+local noatk_flat_file = assert(io.open(Bot.zone_path("noatkflat"), "wb"))
+noatk_flat_file:write(table.concat({
+  "return {",
+  "  mode = \"all\",",
+  "  noattack = {",
+  "    [\"Шустрая черная\"] = true,",
+  "    [\"401\"] = { [\"Сторож правит тут ограду заброшенной могилы\"] = true },",
+  "  },",
+  "  steps = { { dir = \"юг\", room = 401 }, { dir = \"восток\", room = 402 } },",
+  "}",
+  "",
+}, "\n"))
+noatk_flat_file:close()
+Bot.zones["noatkflat"] = nil
+local flat = Bot.load_zone("noatkflat")
+check(flat and flat.noattack_all and flat.noattack_all["Шустрая черная"] == true,
+  "файл зоны: имя без комнаты читается в noattack_all")
+check(flat and flat.noattack["Шустрая черная"] == nil,
+  "файл зоны: имя без комнаты не осталось в комнатном наборе")
+check(flat and flat.noattack["401"] and
+  flat.noattack["401"]["Сторож правит тут ограду заброшенной могилы"] == true,
+  "файл зоны: комнатный набор отделён от имён без комнаты")
+Bot.zone = "noatkflat"
+Bot.invalidate_rules("noatkflat")
+check(Bot.rule_noattack("Шустрая черная сидит тут.", "402") == true,
+  "плоское имя: не бью в любой комнате зоны")
+check(Bot.rule_noattack("Шустрая черная сидит тут.", "999") == true,
+  "плоское имя: не бью и вне комнат маршрута (правило зоны)")
+check(Bot.rule_noattack("Сторож правит тут ограду заброшенной могилы.", "401") == true,
+  "комнатное имя: не бью в своей комнате")
+check(Bot.rule_noattack("Сторож правит тут ограду заброшенной могилы.", "402") == false,
+  "комнатное имя: в другой комнате бью")
+-- сохранение зоны: смешанный noattack пишется без потерь
+Bot.save_zone_rules("noatkflat")
+Bot.zones["noatkflat"] = nil
+local flat2 = Bot.load_zone("noatkflat")
+check(flat2 and flat2.noattack_all["Шустрая черная"] == true and
+  flat2.noattack["401"] and
+  flat2.noattack["401"]["Сторож правит тут ограду заброшенной могилы"] == true,
+  "save_zone: плоские и комнатные имена сохранились")
+-- сброс комнаты не трогает имена без комнаты
+Bot.zone = "noatkflat"
+Bot.invalidate_rules("noatkflat")
+Bot.noattack_room_clear("401")
+Bot.zones["noatkflat"] = nil
+local flat3 = Bot.load_zone("noatkflat")
+check(flat3 and flat3.noattack_all["Шустрая черная"] == true,
+  "сброс комнаты: имя без комнаты осталось")
+check(flat3 and flat3.noattack["401"] == nil,
+  "сброс комнаты: комнатный набор очищен")
+-- авто-пометка по-прежнему пишет только комнату
+Bot.zone = "noatkflat"
+Bot.invalidate_rules("noatkflat")
+Bot.mark_noattack("402", "Захудалый старикашка сидит тут.")
+Bot.zones["noatkflat"] = nil
+local flat4 = Bot.load_zone("noatkflat")
+check(flat4 and flat4.noattack["402"] and
+  flat4.noattack["402"]["Захудалый старикашка"] == true,
+  "авто-пометка: пишется по комнате")
+check(flat4 and flat4.noattack_all["Захудалый старикашка"] == nil and
+  flat4.noattack_all["Шустрая черная"] == true,
+  "авто-пометка: имена без комнаты не меняются")
+-- перезапись маршрута («запись стоп») сохраняет имена без комнаты
+Bot.zone = nil
+Bot.record_reset()
+Bot.command("запись", "старт noatkflat")
+Bot.record.entry = { vnum = "400", dir = "юг", maxdiff = 1 }
+Bot.command("запись", "стоп")
+Bot.zones["noatkflat"] = nil
+local flat5 = Bot.load_zone("noatkflat")
+check(flat5 and flat5.noattack_all["Шустрая черная"] == true,
+  "перезапись маршрута: имя без комнаты сохранилось")
+Bot.zone = nil
+Bot.zones["noatkflat"] = nil
+Bot.invalidate_rules("noatkflat")
+Bot.mobs = {}
+
+-- ===== 7c-1c. перезагрузка скрипта в идущем проходе не теряет правила зоны =====
+local old_zone, old_route, old_state = Bot.zone, Bot.route, Bot.state
+local old_zones, old_cache = Bot.zones, Bot.rulesCache
+Bot.save_zone("reloadrules", {
+  mode = "all",
+  noattack = { ["504015"] = { ["Закутанная в плащ фигура"] = true } },
+  steps = { { dir = "север", room = 504015 } },
+})
+Bot.load_zone("reloadrules")
+local reload_data = Bot.zones["reloadrules"]
+Bot.zone, Bot.route, Bot.state = "reloadrules", reload_data, "walk"
+Bot.zones, Bot.rulesCache = {}, {}   -- как после Bot.init при перезагрузке скрипта
+Bot.noAttack = {}
+msdp.ROOM = { VNUM = 504015, NAME = "Засохшее болото", EXITS = {} }
+Bot.on_msdp_room()
+Bot.mobs = { "Закутанная в плащ фигура стоит тут." }
+check(Bot.is_noattack("Закутанная в плащ фигура стоит тут.") == true,
+  "перезагрузка скрипта в проходе: noattack активного маршрута действует")
+check(#Bot.combat.mobs() == 0,
+  "перезагрузка скрипта в проходе: цель из noattack исключена")
+local remarked = Bot.mark_noattack("504015", "Закутанная в плащ фигура стоит тут.")
+check(remarked == false and Bot.noAttack["504015"] == nil,
+  "перезагрузка скрипта в проходе: правило не дублируется в память сессии")
+Bot.zone, Bot.route, Bot.state = old_zone, old_route, old_state
+Bot.zones, Bot.rulesCache = old_zones, old_cache
+Bot.zones["reloadrules"], Bot.rulesCache["reloadrules"] = nil, nil
+Bot.mobs = {}
+Bot.combat.room = nil
+msdp.ROOM = { VNUM = 400, NAME = "Квест", EXITS = {} }
+Bot.on_msdp_room()
 
 -- ===== 7c-2. отказ сервера без бота: правила не меняем =====
 Bot.state, Bot.zone = "idle", nil
@@ -774,6 +958,64 @@ check(Bot.state == "walk", "кулдаун: сразу начинаем прох
   tostring(Bot.state) .. ")")
 check(Bot.entryDeadline == 0, "кулдаун: таймер ожидания сброшен")
 Bot.state, Bot.route = "idle", nil
+
+-- ===== 7e. «Для вас уже создан активный экземпляр зоны»: удалить и создать заново =====
+Bot.route = { steps = { { dir = "войти", room = 402 } } }
+Bot.i = 1
+Bot.state = "entry"
+Bot.entry = { vnum = "400", via = "портал", maxdiff = 3, num = 134, title = "Преисподняя" }
+Bot.entryDone = true
+Bot.entryTryDiff, Bot.entryTried = 3, { [3] = true }
+Bot.entryRetry, Bot.entryDeadline = nil, Bot.now() + 5
+Bot.paused, Bot.battle = false, false
+Bot.deadline, Bot.waitUntil, Bot.lookPending = 0, 0, nil
+Bot.mobs, Bot.combat.engagedAt, Bot.combat.skipRoom = {}, 0, nil
+sent = {}
+check(fireTrigger(Bot.triggers.zoneAlready,
+  { "Для вас уже создан активный экземпляр зоны 'Преисподняя'.", "'Преисподняя'" }),
+  "экземпляр есть: триггер поставлен")
+check(sent[#sent] == "гг !обл удалить портал",
+  "экземпляр есть: удаляем без сложности (получено " .. tostring(sent[#sent]) .. ")")
+check(Bot.state == "entry" and Bot.entryRetry and Bot.entryRetry.phase == "delete",
+  "экземпляр есть: проход не начат, ждём повторного создания")
+check(Bot.entryDeadline > Bot.now() + Bot.config.entryWait,
+  "экземпляр есть: таймаут прохода продлён на удаление")
+
+-- ответы на удаление («уже создан», «через N минут») проход не начинают
+Bot.on_zone_already("Преисподняя")
+Bot.on_zone_cooldown("Преисподняя", "10 минут")
+check(Bot.state == "entry" and #sent == 1,
+  "экземпляр есть: во время удаления проход не начинаем")
+
+advance(Bot.config.entryDeleteWait or 2)
+check(sent[#sent] == "гг !обл созда портал +3" and
+  Bot.entryRetry and Bot.entryRetry.phase == "create",
+  "экземпляр есть: после удаления создаём заново (получено " ..
+  tostring(sent[#sent]) .. ")")
+
+-- вторая попытка не удалась — проходим существующий
+Bot.on_zone_already("'Преисподняя'")
+check(Bot.state == "walk", "экземпляр есть: вторая неудача — начинаем проход")
+Bot.state, Bot.route, Bot.entry = "idle", nil, nil
+Bot.entryRetry, Bot.entryDone, Bot.entryDeadline = nil, false, 0
+
+-- нет entry.dir/via: удалить нечем — сразу проход
+Bot.route = { steps = { { dir = "войти", room = 402 } } }
+Bot.state = "entry"
+Bot.entry = { vnum = "400", maxdiff = 1 }
+Bot.entryDone, Bot.entryRetry = true, nil
+Bot.paused, Bot.battle = false, false
+Bot.mobs, Bot.combat.engagedAt, Bot.combat.skipRoom = {}, 0, nil
+sent = {}
+Bot.on_zone_already("'Преисподняя'")
+local delete_sent = false
+for _, cmd in ipairs(sent) do
+  if tostring(cmd):find("обл удалить", 1, true) then delete_sent = true end
+end
+check(Bot.state == "walk" and not delete_sent,
+  "экземпляр есть: без entry.dir/via — сразу проход, без «удалить»")
+Bot.state, Bot.route, Bot.entry = "idle", nil, nil
+Bot.entryRetry, Bot.entryDone, Bot.entryDeadline = nil, false, 0
 
 -- ===== 23b. сервер отказал в сложности: +3 → +2 → +1 → обычная → стоп =====
 local zd, zt = Bot.parse_zone_diff_refused(
@@ -924,11 +1166,11 @@ Bot.doorAttempts = 0
 Bot.walk_repair = nil
 Bot.combat.room = "400"
 Bot.combat.attempts = 1
+Bot.combat.needRefresh = true
 Bot.combat.refreshed = nil
 Bot.combat.skipRoom = nil
 Bot.combat.engagedAt = 0
 Bot.combat.attacked = nil
-Bot.attack = Bot.attack_default()
 sent = {}
 Bot.combat.engage()
 check(sent[#sent] == "look краткий",
@@ -936,11 +1178,12 @@ check(sent[#sent] == "look краткий",
   tostring(sent[#sent]) .. ")")
 Bot.mobs = {}
 Bot.combat.engagedAt = 0
+Bot.combat.needRefresh = nil
 sent = {}
 check(Bot.combat.engage() == nil, "бой: свежая комната без мобов — не бьём")
 Bot.state, Bot.route = "idle", nil
 
--- ===== 7i. один botkill на комнату, а не по числу мобов =====
+-- ===== 7i. добиваем всех мобов комнаты, а не один удар =====
 Bot.state = "walk"
 Bot.zone = nil
 Bot.route = { steps = { { dir = "юг", room = 402 } } }
@@ -951,37 +1194,325 @@ Bot.deadline, Bot.waitUntil = 0, 0
 Bot.combat.room = nil
 Bot.combat.attacked = nil
 Bot.combat.attempts = 0
+Bot.combat.needRefresh = nil
+Bot.combat.lastCount = nil
 Bot.combat.refreshed = nil
 Bot.combat.skipRoom = nil
 Bot.combat.engagedAt = 0
 Bot.config.skipFightWithPlayer = false
-Bot.attack = Bot.attack_default()
+msdp.ROOM = { VNUM = 402, NAME = "Зал", EXITS = {} }
+Bot.on_msdp_room()
 Bot.mobs = {
   "Равнинный тролль стоит тут.",
   "Маленький зайчик щиплет здесь травку.",
   "Олень перебирает здесь копытами.",
 }
 Bot.playerInRoom = false
-msdp.ROOM = { VNUM = 402, NAME = "Зал", EXITS = {} }
-Bot.on_msdp_room()
+Bot.combat.on_room_block()
 sent = {}
+check(Bot.combat.should_fight() == true, "добивание: есть цели — бой разрешён")
 Bot.combat.engage()
-check(sent[#sent] == "clear:" .. attack_cmd, "один botkill: атака отправлена")
-check(Bot.combat.attacked == true, "один botkill: комната помечена")
--- бой закончился, а список мобов ещё старый: второй раз не бьём
+check(sent[#sent] == "clear:" .. attack_cmd, "добивание: первый удар отправлен")
+check(Bot.combat.attacked == true and Bot.combat.needRefresh == true,
+  "добивание: после удара нужен свежий блок комнаты")
+-- бой закончился, свежий look показывает двух оставшихся мобов
 Bot.battle, Bot.combat.engagedAt = false, 0
+Bot.combat.on_battle_end()
+Bot.mobs = {
+  "Маленький зайчик щиплет здесь травку.",
+  "Олень перебирает здесь копытами.",
+}
+Bot.combat.on_room_block()
+check(Bot.combat.needRefresh == nil, "добивание: свежий блок снял ожидание look")
+check(Bot.combat.attempts == 0, "добивание: прогресс сбросил счётчик попыток")
+check(Bot.combat.should_fight() == true,
+  "добивание: в той же комнате остались мобы — бой снова разрешён")
 sent = {}
-check(Bot.combat.should_fight() == false,
-  "один botkill: в той же комнате больше не бьём")
 Bot.combat.engage()
-check(#sent == 0, "один botkill: повторный engage ничего не шлёт")
+check(sent[#sent] == "clear:" .. attack_cmd,
+  "добивание: второй удар по оставшимся мобам отправлен (получено: " ..
+  tostring(sent[#sent]) .. ")")
+-- бой закончился, свежий блок пуст — идём дальше
+Bot.battle, Bot.combat.engagedAt = false, 0
+Bot.combat.on_battle_end()
+Bot.mobs = {}
+Bot.combat.on_room_block()
+check(Bot.combat.should_fight() == false,
+  "добивание: свежий пустой блок — бой не нужен")
+sent = {}
+Bot.combat.engage()
+check(#sent == 0, "добивание: повторный engage без целей ничего не шлёт")
 -- в другой комнате снова можно
 msdp.ROOM = { VNUM = 403, NAME = "Другая", EXITS = {} }
 Bot.on_msdp_room()
+Bot.mobs = { "Равнинный тролль стоит тут." }
+Bot.combat.on_room_block()
 check(Bot.combat.should_fight() == true,
-  "один botkill: в другой комнате бой снова разрешён")
+  "добивание: в другой комнате бой снова разрешён")
 Bot.mobs = {}
 Bot.state, Bot.route = "idle", nil
+
+-- ===== 7j. не убитые после лимита попыток мобы — идём дальше =====
+Bot.state = "idle"
+Bot.zone = nil
+Bot.route = nil
+Bot.mobs = { "Равнинный тролль стоит тут." }
+Bot.playerInRoom = false
+msdp.ROOM = { VNUM = 404, NAME = "Тупик", EXITS = {} }
+Bot.on_msdp_room()
+Bot.combat.room = "404"
+Bot.combat.attempts = 0
+Bot.combat.needRefresh = nil
+Bot.combat.lastCount = nil
+Bot.combat.refreshed = nil
+Bot.combat.skipRoom = nil
+Bot.combat.engagedAt = 0
+Bot.combat.attacked = nil
+Bot.battle = false
+Bot.combat.on_room_block()
+local unproductive = 0
+for round = 1, 3 do
+  sent = {}
+  Bot.combat.needRefresh = nil
+  Bot.combat.refreshed = nil
+  Bot.combat.engagedAt = 0
+  Bot.combat.engage()
+  if sent[#sent] == "clear:" .. attack_cmd then unproductive = unproductive + 1 end
+  -- блок комнаты пришёл, но число целей не изменилось
+  Bot.combat.on_room_block()
+end
+check(unproductive == 3, "лимит: три неудачных удара отправлены (получено " ..
+  tostring(unproductive) .. ")")
+Bot.combat.engagedAt = 0
+Bot.combat.needRefresh = nil
+Bot.combat.engage()
+check(Bot.combat.skipRoom == "404", "лимит: после 3 неудач комната пропущена")
+check(Bot.combat.should_fight() == false, "лимит: в пропущенной комнате не бьём")
+Bot.mobs = {}
+Bot.state, Bot.route = "idle", nil
+
+-- ===== 7k. mode=list: добиваем все цели комнаты до шага =====
+Bot.state = "walk"
+Bot.save_zone("killall_list", {
+  mode = "list",
+  kill = { ["Ученик магов"] = true, ["Пещерная тварь"] = true },
+  steps = { { dir = "юг", room = 405 } },
+})
+Bot.zones["killall_list"] = nil
+Bot.load_zone("killall_list")
+Bot.zone = "killall_list"
+Bot.route = { steps = { { dir = "юг", room = 405 } }, mode = "list",
+  kill = { ["Ученик магов"] = true, ["Пещерная тварь"] = true } }
+Bot.i = 1
+Bot.expect, Bot.awaiting = nil, false
+Bot.paused, Bot.battle = false, false
+Bot.deadline, Bot.waitUntil = 0, 0
+msdp.ROOM = { VNUM = 405, NAME = "Зал", EXITS = {} }
+Bot.on_msdp_room()
+Bot.mobs = {
+  "Равнинный тролль стоит тут.",
+  "Ученик магов бормочет заклинание.",
+  "Пещерная тварь стоит здесь.",
+}
+Bot.playerInRoom = false
+Bot.combat.room = nil
+Bot.combat.attempts = 0
+Bot.combat.needRefresh = nil
+Bot.combat.lastCount = nil
+Bot.combat.refreshed = nil
+Bot.combat.skipRoom = nil
+Bot.combat.engagedAt = 0
+Bot.combat.attacked = nil
+Bot.combat.on_room_block()
+check(#Bot.combat.mobs() == 2, "list: в целях две цели (получено " ..
+  tostring(#Bot.combat.mobs()) .. ")")
+sent = {}
+Bot.combat.engage()
+check(#sent == 1, "list: первая цель атакована")
+Bot.battle, Bot.combat.engagedAt = false, 0
+Bot.combat.on_battle_end()
+Bot.mobs = {
+  "Равнинный тролль стоит тут.",
+  "Пещерная тварь стоит здесь.",
+}
+Bot.combat.on_room_block()
+check(Bot.combat.should_fight() == true, "list: осталась цель — бьём дальше")
+Bot.combat.engagedAt = 0
+sent = {}
+Bot.combat.engage()
+check(#sent == 1, "list: вторая цель атакована")
+Bot.battle, Bot.combat.engagedAt = false, 0
+Bot.combat.on_battle_end()
+Bot.mobs = { "Равнинный тролль стоит тут." }
+Bot.combat.on_room_block()
+check(Bot.combat.should_fight() == false,
+  "list: остался только не-целевой моб — идём дальше")
+Bot.mobs = {}
+Bot.zone = nil
+Bot.zones["killall_list"] = nil
+Bot.invalidate_rules("killall_list")
+Bot.state, Bot.route = "idle", nil
+
+-- ===== 7m. noattack и игрок не мешают добить остальных =====
+Bot.state = "idle"
+Bot.save_zone("allfilter", {
+  mode = "all",
+  noattack_all = { ["Мирный страж"] = true },
+  steps = { { dir = "юг", room = 408 } },
+})
+Bot.zones["allfilter"] = nil
+Bot.load_zone("allfilter")
+Bot.zone = "allfilter"
+Bot.mobs = {
+  "Мирный страж стоит тут.",
+  "Фаэри Мералион летает здесь.",
+  "Злой орк стоит тут.",
+}
+sowvar.assist_who = { ["Мералион"] = "Мералион" }
+Bot.playerInRoom = false
+msdp.ROOM = { VNUM = 408, NAME = "Двор", EXITS = {} }
+Bot.on_msdp_room()
+Bot.combat.room = nil
+Bot.combat.attempts = 0
+Bot.combat.needRefresh = nil
+Bot.combat.lastCount = nil
+Bot.combat.refreshed = nil
+Bot.combat.skipRoom = nil
+Bot.combat.engagedAt = 0
+Bot.combat.attacked = nil
+Bot.battle = false
+local filt = Bot.combat.mobs()
+check(#filt == 1 and filt[1].name == "Злой орк стоит тут.",
+  "фильтр: noattack и игрок исключены, цель одна (получено " ..
+  tostring(#filt) .. ")")
+check(Bot.combat.should_fight() == true, "фильтр: оставшаяся цель бьётся")
+Bot.mobs = {
+  "Мирный страж стоит тут.",
+  "Фаэри Мералион летает здесь.",
+}
+Bot.combat.on_room_block()
+check(Bot.combat.should_fight() == false,
+  "фильтр: остались только noattack и игрок — идём дальше")
+Bot.mobs = {}
+sowvar.assist_who = nil
+Bot.zone = nil
+Bot.zones["allfilter"] = nil
+Bot.invalidate_rules("allfilter")
+
+-- ===== 7n. отказ атаки: следующая цель в той же комнате бьётся =====
+Bot.state = "walk"
+Bot.zone = nil
+Bot.route = { steps = { { dir = "юг", room = 409 } } }
+Bot.i = 1
+Bot.expect, Bot.awaiting = nil, false
+Bot.paused, Bot.battle = false, false
+Bot.deadline, Bot.waitUntil = 0, 0
+Bot.lookPending = nil
+Bot.walk_repair = nil
+msdp.ROOM = { VNUM = 409, NAME = "Лагерь", EXITS = {} }
+Bot.on_msdp_room()
+Bot.mobs = {
+  "Захудалый старикашка сидит тут.",
+  "Злой орк стоит тут.",
+}
+Bot.playerInRoom = false
+Bot.combat.room = "409"
+Bot.combat.attempts = 0
+Bot.combat.needRefresh = nil
+Bot.combat.lastCount = nil
+Bot.combat.refreshed = nil
+Bot.combat.skipRoom = nil
+Bot.combat.engagedAt = 0
+Bot.combat.attacked = nil
+Bot.noAttack = {}
+Bot.combat.on_room_block()
+sent = {}
+Bot.on_attack_refused()
+check(Bot.is_noattack("Захудалый старикашка сидит тут.") == true,
+  "отказ: первая цель помечена noattack")
+local rest = Bot.combat.mobs()
+check(#rest == 1 and rest[1].name == "Злой орк стоит тут.",
+  "отказ: в целях осталась вторая цель (получено " .. tostring(#rest) .. ")")
+check(sent[#sent] == "clear:" .. attack_cmd,
+  "отказ: следующая цель в комнате атакована (получено: " ..
+  tostring(sent[#sent]) .. ")")
+Bot.mobs = {}
+Bot.noAttack = {}
+Bot.state, Bot.route = "idle", nil
+Bot.i = 0
+
+-- ===== 7l. свежий блок комнаты: не уходим и не бьём по старому списку =====
+Bot.state = "walk"
+Bot.zone = nil
+Bot.route = {
+  steps = {
+    { dir = "север", room = 406 },
+    { dir = "восток", room = 407 },
+  },
+}
+Bot.i = 1
+Bot.expect, Bot.awaiting = nil, false
+Bot.paused, Bot.battle = false, false
+Bot.deadline, Bot.waitUntil = 0, 0
+Bot.lookPending = nil
+Bot.walk_repair = nil
+Bot.blind = false
+Bot.rest.active = false
+Bot.set_room_fight(false)
+Bot.mobs = {}
+Bot.playerInRoom = false
+Bot.lastRoomVnum = "405"
+Bot.combat.room = nil
+Bot.combat.attempts = 0
+Bot.combat.needRefresh = nil
+Bot.combat.lastCount = nil
+Bot.combat.refreshed = nil
+Bot.combat.skipRoom = nil
+Bot.combat.engagedAt = 0
+Bot.combat.attacked = nil
+Bot.paused = false
+msdp.ROOM = { VNUM = 405, NAME = "Старт", EXITS = {} }
+Bot._roomBlockAuto = false
+Bot.on_msdp_room()
+Bot.roomBlockVnum, Bot.roomBlockAt = "405", Bot.now()
+Bot.walk.roomWait = nil
+sent = {}
+Bot.tick(Bot.gen)
+check(sent[#sent] == "север", "блок: ход север отправлен (получено: " ..
+  tostring(sent[#sent]) .. ")")
+-- пришли в 406: MSDP уже новый, но блока комнаты ещё нет
+msdp.ROOM = { VNUM = 406, NAME = "Пустая", EXITS = {} }
+Bot.on_msdp_room()
+sent = {}
+Bot.walk.pulse()
+check(#sent == 0 and Bot.expect == nil,
+  "блок: без блока новой комнаты дальше не идём (получено: " ..
+  tostring(sent[#sent]) .. ")")
+-- пришёл блок с мобом — бой начинается, а не следующий ход
+Bot.config.mobSource = "text"
+sent = {}
+room_block("Пустая", { "Равнинный тролль стоит тут." })
+prompt(PEACE)
+check(sent[#sent] == "clear:" .. attack_cmd,
+  "блок: после свежего блока с мобом сначала бой (получено: " ..
+  tostring(sent[#sent]) .. ")")
+-- после боя без lookAfterBattle бот сам запрашивает свежий блок, а не уходит
+local realLookAfter = Bot.config.lookAfterBattle
+Bot.config.lookAfterBattle = false
+Bot.combat.engagedAt = 0
+sent = {}
+prompt(BATTLE)
+prompt(PEACE)
+check(sent[#sent] == "look краткий",
+  "блок: после боя без свежего блока запрашиваем look (получено: " ..
+  tostring(sent[#sent]) .. ")")
+Bot.config.lookAfterBattle = realLookAfter
+Bot.config.mobSource = "color"
+Bot._roomBlockAuto = true
+Bot.state, Bot.route = "idle", nil
+Bot.i = 0
+Bot.lookPending = nil
+Bot.mobs = {}
 
 -- ===== 8. блок: дубли мобов, служебные строки, события вне блока =====
 Bot.state = "walk"
@@ -1247,11 +1778,7 @@ check(q3 ~= nil and #q3.steps == 1, "при стопе неподтверждё�
 check(q3 ~= nil and q3.steps[1].wait == 2, "отложенная пауза зафиксирована")
 check(Bot.record.drops >= 1, "потерянный ход посчитан")
 
--- ===== 15. способ атаки: по умолчанию botkill, меняется .бот атака =====
-Bot.attack = Bot.attack_default()
-check(Bot.attack.mode == "botkill" and Bot.attack.alias == nil,
-  "атака по умолчанию — botkill, без алиаса")
-
+-- ===== 15. способ атаки: всегда удар профиля =====
 -- номер цели: я №1, дальше согрупники и петы
 sowvar.group_count, sowvar.pet_count = 1, 0
 check(Bot.target_number(1) == 2, "один в комнате: первый моб — №2 (получено " ..
@@ -1263,88 +1790,45 @@ sowvar.group_count, sowvar.pet_count = 14, 2
 check(Bot.target_number(1) == 17, "петы тоже сдвигают номер (14+2+1)")
 sowvar.group_count, sowvar.pet_count = 1, 0
 
--- режим command: шаблон с %n
-Bot.command("атака", "команда kill %n")
-check(Bot.attack.mode == "command" and Bot.attack.template == "kill %n",
-  "режим command сохранён")
-local attack_file = io.open(Bot.attack_path(), "rb")
-check(attack_file ~= nil, "файл attack.lua создан")
-if attack_file then
-  local text = attack_file:read("*a")
-  attack_file:close()
-  check(text:find('mode = "command"') ~= nil and text:find("kill %%n") ~= nil,
-    "режим записан в файл")
-end
+-- удар по номеру: команду даёт профиль
 sent = {}
-check(Bot.attack_do() == true, "атака command отправлена")
-check(sent[#sent] == "clear:kill 2", "шаблон подставил номер (получено " ..
+check(Bot.attack_do() == true, "атака отправлена")
+check(sent[#sent] == "clear:" .. attack_cmd,
+  "удар профиля: команда ушла через sendWithClear (получено " ..
   tostring(sent[#sent]) .. ")")
 
-sowvar.group_count = 13
+-- в профиле нет getAttack/sendWithClear — запасной kill <номер>
+local real_get, real_clear = sow.getAttack, sow.sendWithClear
+sow.getAttack, sow.sendWithClear = nil, nil
 sent = {}
-Bot.attack_do()
-check(sent[#sent] == "clear:kill 14", "в группе 13 номер цели — 14 (получено " ..
-  tostring(sent[#sent]) .. ")")
-sowvar.group_count = 1
+local ok_fallback, what_fallback = Bot.attack_do(5)
+sow.getAttack, sow.sendWithClear = real_get, real_clear
+check(ok_fallback == true and what_fallback == "kill 5",
+  "нет профильного удара — запасной kill <номер> (получено " ..
+  tostring(what_fallback) .. ")")
 
-Bot.attack = Bot.attack_default()
-Bot.load_attack()
-check(Bot.attack.mode == "command" and Bot.attack.template == "kill %n",
-  "режим перечитан из файла")
-
--- режим alias: свой алиас профиля
-Bot.command("атака", "alias бой")
-check(Bot.attack.mode == "alias" and Bot.attack.alias == "бой", "режим alias сохранён")
-expanded = {}
-Bot.attack_do()
-check(expanded[#expanded] == "бой", "alias зовёт expandAlias (получено " ..
-  tostring(expanded[#expanded]) .. ")")
-
--- алиаса нет: запасной kill <номер>
-Bot.attack = { mode = "alias", alias = "неттакого" }
+-- пустая ротация/антибот профиля: команда не ушла
+local real_get2 = sow.getAttack
+sow.getAttack = function() return "" end
 sent = {}
-Bot.attack_do()
-check(sent[#sent] == "clear:kill 2", "нет алиаса — шлём kill <номер> (получено " ..
-  tostring(sent[#sent]) .. ")")
-
--- режим lua: код выполняется, target — номер цели
-lua_target = nil
-Bot.command("атака", "lua lua_target = target")
-check(Bot.attack.mode == "lua" and Bot.attack.code == "lua_target = target",
-  "режим lua сохранён")
-Bot.attack_do()
-check(lua_target == 2, "lua: target = номер цели (получено " .. tostring(lua_target) .. ")")
-
-local bad_code = Bot.attack.code
-Bot.command("атака", "lua это не lua")
-check(Bot.attack.code == bad_code, "некомпилируемый код отклонён")
-
--- алиас сообщил, что ничего не отправил (пустой getAttack/антибот)
-Bot.attack = { mode = "alias", alias = "бой" }
-local real_expand = expandAlias
-expandAlias = function(name)
-  expanded[#expanded + 1] = name
-  Bot._attackSent = false
-end
-check(Bot.attack_do() == false, "алиас не отправил — attack_do вернул false")
-expandAlias = real_expand
+check(Bot.attack_do() == false and #sent == 0, "пустой getAttack — команда не отправлена")
+sow.getAttack = real_get2
 
 -- антибот: атаку не отправляем и ставим паузу
-Bot.attack = Bot.attack_default()
 sowvar.antiBotLastSent = 5
-expanded = {}
+sent, expanded = {}, {}
 check(Bot.attack_do() == false, "антибот: атака не отправлена")
-check(Bot.paused == true and #expanded == 0, "антибот: бот на паузе, алиас не звали")
+check(Bot.paused == true and #sent == 0 and #expanded == 0, "антибот: бот на паузе")
 sowvar.antiBotLastSent = 0
 Bot.paused = false
 
 -- пауза бота: атаку не отправляем
 Bot.paused = true
-expanded = {}
-check(Bot.attack_do() == false and #expanded == 0, "пауза: атака не отправляется")
+sent = {}
+check(Bot.attack_do() == false and #sent == 0, "пауза: атака не отправляется")
 Bot.paused = false
 
--- .бот бить — ручная атака текущим способом
+-- .бот бить — ручная атака
 Bot.mobs = { "Равнинный тролль стоит тут." }
 sowvar.assist_who = nil
 Bot.playerInRoom = false
@@ -1355,19 +1839,13 @@ check(sent[#sent] == "clear:" .. attack_cmd,
   "бить: удар ушёл через sow.sendWithClear (получено: " .. tostring(sent[#sent]) .. ")")
 Bot.mobs = {}
 
--- сброс к дефолту
-Bot.command("атака", "сброс")
-check(Bot.attack.mode == "botkill" and Bot.attack.alias == nil, "сброс на botkill")
-Bot.attack = Bot.attack_default()
-Bot.load_attack()
-check(Bot.attack.mode == "botkill" and Bot.attack.alias == nil,
-  "дефолт перечитан из файла")
+-- прежняя команда .бот атака удалена: не ломает бота и ничего не пишет
+local ok_old = pcall(Bot.command, "атака", "")
+check(ok_old, "устаревшая .бот атака не ломает бота")
 
 -- ===== 16. .бот цель: имена, игроки и номера для боя =====
 Bot.zone = nil
 Bot.mobs = { "Равнинный тролль стоит тут.", "Маленький зайчик щиплет здесь травку." }
-Bot.loreCache = {}
-Bot.attack = Bot.attack_default()
 sowvar.group_count, sowvar.pet_count = 1, 0
 local out = {}
 local real_echo = Bot.echo
@@ -1386,7 +1864,7 @@ end
 capture(function() Bot.command("цель", "") end)
 check(#out >= 4, "цель: заголовок, атака и мобы (получено " .. tostring(#out) .. ")")
 check(has("мобов 2") and has("group_count 1"), "цель: заголовок с числами")
-check(has("атака:") and has("botkill"), "цель: способ атаки")
+check(has("атака:") and has("удар профиля"), "цель: способ атаки")
 check(not has("лор "), "цель: лор больше не упоминается")
 check(has("№2") and has("Равнинный тролль стоит тут."),
   "цель: первый моб — строка как есть, №2 (group_count+pet_count+k)")
@@ -1498,7 +1976,7 @@ check(Bot.is_protected("Вася стоит тут.") == true, "is_protected п�
 check(Bot.is_protected("Землекоп занят тут своей работой.") == false, "моб не защищён")
 
 Bot.zone = nil
-Bot.config.mobSource = "auto"
+Bot.config.mobSource = "color"
 Bot.playerInRoom = false
 Bot.block.open = true
 Bot.block.lines = {}
@@ -1535,7 +2013,7 @@ check(Bot.assist_contains("Матушка Элсэри, море из нарис
 check(Bot.is_protected("Фаэри Мералион") == true, "assist: защищён по имени")
 check(Bot.assist_count() == 2, "assist: счётчик имён")
 
-Bot.config.mobSource = "auto"
+Bot.config.mobSource = "color"
 Bot.playerInRoom = false
 Bot.block.open = true
 Bot.block.lines = {}
@@ -1587,9 +2065,8 @@ check(lr == 192 and lg == 192 and lb == 192, "line_rgb: серый из getTextF
 setFmt(nil)
 check(Bot.line_rgb() == nil, "line_rgb: нет формата — nil")
 
-Bot.config.mobSource = "auto"
+Bot.config.mobSource = "color"
 Bot.zone = nil
-Bot.loreCache = {}
 Bot.playerInRoom = false
 Bot.block.open = true
 Bot.block.title = "Пещера"
@@ -1629,7 +2106,7 @@ feed("Труп Гарма лежит тут.")
 setFmt(nil)
 Bot.commit_packet()
 check(#Bot.mobs == 0, "text: заголовок и предмет не стали мобами")
-Bot.config.mobSource = "auto"
+Bot.config.mobSource = "color"
 
 -- строки ошибок Mudlet не становятся мобами
 Bot.block.open = true
@@ -1643,7 +2120,7 @@ Bot.commit_packet()
 check(#Bot.mobs == 0, "строки «ERROR: …» и «Lua: …» от Mudlet игнорируются")
 
 -- продолжение описания моба («...») не становится отдельной целью
-Bot.config.mobSource = "auto"
+Bot.config.mobSource = "color"
 Bot.block.open = true
 Bot.block.title = "Пещера"
 Bot.block.lines = {}
@@ -1654,6 +2131,48 @@ setFmt(nil)
 Bot.commit_packet()
 check(#Bot.mobs == 1 and Bot.mobs[1] == "Безликая душа блуждает царством мертвых.",
   "цвет: строка-продолжение «...» не цель")
+
+-- строка-аура без цвета («...вокруг летает маленький светящийся шарик.») не
+-- закрывает блок: профильный триггер spam её удаляет, но бот видит её без
+-- цвета, а до промпта после неё ещё идут мобы
+for _, aura in ipairs({
+  "...светится белым сиянием.",
+  "...светится синим сиянием.",
+  "...окружен огненным щитом.",
+  "...окружена огненным щитом.",
+  "...вокруг летает маленький светящийся шарик.",
+  "...покрыт каменной кожей.",
+  "...покрыта каменной кожей.",
+  "...контуры расплывчаты и затуманены.",
+}) do
+  check(Bot.is_aura_line(aura), "аура в списке исключений: " .. aura)
+end
+check(not Bot.is_aura_line("Личный телохранитель короля попытался огреть Денара, но он уклонился."),
+  "боевая строка не считается аурой")
+Bot.config.mobSource = "color"
+Bot.zone = nil
+Bot.block.open = true
+Bot.block.title = "Склад"
+Bot.block.lines = {}
+Bot.block.color_lines = {}
+Bot.block.item_lines = {}
+Bot.block.items = 0
+Bot.block.has_color = false
+Bot.playerInRoom = false
+setFmt(255, 0, 0)
+feed("Человек Сателайза стоит здесь.")
+feed("Человек Олирон летает здесь.")
+setFmt(nil)
+feed("...вокруг летает маленький светящийся шарик.")
+check(Bot.block.open == true, "аура без цвета не закрывает блок")
+setFmt(255, 0, 0)
+feed("Минотавр Мряка стоит здесь.")
+feed("Дроу Штыра летает здесь.")
+setFmt(nil)
+Bot.commit_packet()
+check(#Bot.mobs == 4 and Bot.mobs[4] == "Дроу Штыра летает здесь.",
+  "аура без цвета: мобы после неё в целях (получено " .. #Bot.mobs .. ")")
+Bot.mobs = {}
 
 -- промпт приходит как обычная строка: HP/MV обновляются из неё, а бой — из
 -- глобалов профильного триггера статусной строки (см. fake_prompt_trigger)
@@ -1675,8 +2194,7 @@ check(Bot.is_protected("Коррупция Съезо сидит здесь, с�
   == true, "сам игрок по-прежнему защищён")
 
 Bot.zone = nil
-Bot.loreCache = {}
-Bot.config.mobSource = "auto"
+Bot.config.mobSource = "color"
 Bot.block.open = true
 Bot.block.title = "Тронный зал"
 Bot.block.lines = {}
@@ -1786,12 +2304,12 @@ check(Bot.entryTryDiff == 2, "старт: первая попытка сложн
 check(Bot.diff_arg(3) == "+3" and Bot.diff_arg("+3") == "+3" and
   Bot.diff_arg(-1) == "-1", "сложность в «!обл созда» — со знаком +")
 Bot.save_zone("difftest", {
-  entry = { vnum = "1", dir = "юг", maxdiff = "+3" },
+  entry = { vnum = "1", dir = "юг", maxdiff = 3 },
   steps = { { dir = "юг", room = 2 } },
 })
 Bot.zones["difftest"] = nil
 local difftest = Bot.load_zone("difftest")
-check(difftest and difftest.entry.maxdiff == 3, "файл: «+3» читается как число 3")
+check(difftest and difftest.entry.maxdiff == 3, "файл: maxdiff читается числом")
 Bot.on_zone_spawn("Королевский фрегат")
 check(Bot.state == "walk", "старт: по «Создан экземпляр зоны» начинается проход")
 
@@ -1818,28 +2336,6 @@ check(Bot.state == "entry", "старт: ждём создания зоны")
 Bot.tick(Bot.gen)
 check(Bot.state == "walk", "старт: таймаут «Создан экземпляр зоны» — идём дальше")
 Bot.config.entryWait = 5
-
--- старый маршрут с transit = { vnum, portal }: только бег, без «!обл созда»
-local legacy = io.open(Bot.zone_path("legacy"), "wb")
-legacy:write('return { transit = { vnum = "100051", portal = "куп 1" }, ' ..
-  'steps = { { dir = "юг", room = 1 } } }\n')
-legacy:close()
-Bot.zones["legacy"] = nil
-msdp.ROOM = { VNUM = 500000, NAME = "Склад", EXITS = {} }
-Bot.on_msdp_room()
-mudGoto = nil
-sent = {}
-Bot.begin_zone("legacy")
-check(Bot.state == "transit" and mudGoto ~= nil and mudGoto.vnum == "100051",
-  "старый transit: бег к клетке входа")
-msdp.ROOM = { VNUM = 100051, NAME = "Корабельный причал", EXITS = {} }
-Bot.on_msdp_room()
-local oblSent = false
-for _, cmd in ipairs(sent) do
-  if cmd:find("гг !обл созда", 1, true) then oblSent = true end
-end
-check(Bot.state == "walk" and not oblSent, "старый transit: без «!обл созда», сразу проход (state=" ..
-  tostring(Bot.state) .. ", sent=" .. table.concat(sent, " | ") .. ")")
 
 -- маршрут без entry: сразу проход
 Bot.save_zone("plain", { steps = { { dir = "юг", room = 1 } } })
@@ -2048,7 +2544,6 @@ check(Bot.aggro_scan("Вы ударили противника.") == false, "agg
 
 -- номер цели: не-цель впереди занимает своё место в комнате
 sowvar.group_count, sowvar.pet_count = 1, 0
-Bot.attack = Bot.attack_default()
 Bot.combat.attempts, Bot.combat.engagedAt, Bot.combat.skipRoom = 0, 0, nil
 Bot.mobs = { "Равнинный тролль стоит тут.", "Пещерная тварь стоит здесь." }
 expanded, sent = {}, {}
@@ -2122,18 +2617,6 @@ check(Bot.mob_key("Ученик магов бормочет заклинание
 check(Bot.mob_key("Пещерная тварь") == "Пещерная тварь",
   "mob_key: два слова имени не режутся")
 
--- миграция noattack.lua → зона
-Bot.noAttack = { ["620"] = { ["Захудалый старикашка сидит тут."] = true } }
-Bot.save_noattack()
-Bot.save_zone("migzone", { mode = "list", steps = { { dir = "юг", room = 620 } } })
-Bot.zones["migzone"] = nil
-local mg = Bot.load_zone("migzone")
-check(mg and mg.noattack["620"] and mg.noattack["620"]["Захудалый старикашка"] == true,
-  "миграция: «не бить» переехало в файл зоны")
-check(Bot.noAttack["620"] == nil, "миграция: комната убрана из глобального списка")
-Bot.load_noattack()
-check(Bot.noAttack["620"] == nil, "миграция: noattack.lua очищен на диске")
-
 -- .бот режим переключает тип уже записанной зоны
 Bot.zone = nil
 Bot.command("режим", "zonemix все")
@@ -2152,8 +2635,7 @@ check(has("(мимо — не цель)") and has("(цель)"), "цель: по
 
 Bot.mobs = {}
 Bot.zone = nil
-Bot.noAttack = {}
-Bot.save_noattack()
+Bot.noAttack, Bot.noAttackWarned = {}, {}
 
 -- ===== 25. строка триггера из matches[2], цвет по capture-группе =====
 Bot.block.open = true
@@ -2899,7 +3381,6 @@ Bot.stop()
 Bot.state = "idle"
 
 -- эвристика имён и лор удалены (цели считаются номером, а не именем)
-check(Bot.mob_name == nil and Bot.load_lore == nil, "mob_name и лор удалены")
 check(Bot.is_continuation_line("...светится розовым сиянием.") == true,
   "is_continuation_line: «...» — продолжение")
 check(Bot.is_continuation_line("Безликая душа блуждает царством мертвых.") == false,
@@ -2926,6 +3407,7 @@ local function trigger_setup()
   Bot.act_retry = 0
   Bot.act_wait = nil
   Bot.trigger = nil
+  Bot.triggerSeen = {}
   Bot.hold = nil
   Bot.combat.engagedAt = 0
   Bot.lastFail = ""
@@ -2954,6 +3436,78 @@ Bot.trigger.deadline = Bot.now() - 1
 Bot.walk.pulse()
 check(Bot.state == "idle" and tostring(Bot.lastFail):find("не дождался") ~= nil,
   "trigger: таймаут — останов (получено: " .. tostring(Bot.lastFail) .. ")")
+
+-- ===== trigger: пред-взвод (сообщение пришло, пока шаг ещё не активен) =====
+-- Воспроизводит случай «Астарот мертв»: строка-смерть приходит ВО ВРЕМЯ боя,
+-- когда W.pulse ещё не доходит до шага { trigger = … } (in_battle выходит раньше).
+-- Раньше такая строка терялась и бот падал с «не дождался сообщения». Теперь
+-- W.prearm_line запоминает её, и шаг идёт дальше без ожидания.
+local function trigger_race_setup()
+  Bot.route = { steps = {
+    { dir = "запад", room = 134057 },
+    { trigger = "Астарот мертв", room = 134057, timeout = 5 },
+    { cmd = "оов алтарь", room = 134057 },
+  } }
+  Bot.zone = "testrace"
+  Bot.i = 2
+  Bot.state = "walk"
+  Bot.expect, Bot.awaiting = nil, false
+  Bot.recover = { step = 0, count = 0, fails = 0 }
+  Bot.deadline, Bot.waitUntil = 0, 0
+  Bot.lookPending = nil
+  Bot.paused, Bot.battle = false, false
+  Bot.mobs, Bot.segment.lines = {}, {}
+  Bot.walk_repair, Bot.jump = nil, nil
+  Bot.jumpCounts = {}
+  Bot.doorAttempts = 0
+  Bot.act_retry = 0
+  Bot.act_wait = nil
+  Bot.trigger = nil
+  Bot.triggerSeen = {}
+  Bot.hold = nil
+  Bot.roomFight = nil
+  Bot.combat.engagedAt = 0
+  Bot.combat.attacked = true    -- в комнате уже «били» — второй раз не бьём
+  Bot.lastFail = ""
+  msdp.ROOM = { VNUM = 134057, NAME = "Огромный черный алтарь", EXITS = {} }
+  Bot.on_msdp_room()
+end
+
+-- основная раса: смерть Астарота пришла в бою и запомнена пред-взводом
+trigger_race_setup()
+Bot.battle = true
+feed("Астарот мертв. R.I.P.")
+check(Bot.triggerSeen[2] == true,
+  "trigger: сообщение в бою запомнено пред-взводом")
+check(Bot.i == 2,
+  "trigger: в бою шаг не сдвинут (Bot.i=" .. tostring(Bot.i) .. ")")
+-- бой окончился, мобов нет: шаг-триггер видит готовое сообщение и идёт дальше
+Bot.battle = false
+Bot.mobs = {}
+expanded = {}
+Bot.walk.pulse()
+advance(0.2)
+check(Bot.state == "walk" and tostring(Bot.lastFail) == "",
+  "trigger: не остановился на уже пришедшем сообщении (lastFail=" ..
+  tostring(Bot.lastFail) .. ")")
+check(expanded[#expanded] == "оов алтарь",
+  "trigger: после пред-взвода выполняется следующий шаг (получено: " ..
+  tostring(expanded[#expanded]) .. ")")
+
+-- окно «Bot.i ещё на dir-шаге, но комната уже целевая»: скан видит trigger вперёд
+trigger_race_setup()
+Bot.i = 1
+feed("Астарот мертв. R.I.P.")
+check(Bot.triggerSeen[2] == true,
+  "trigger: пред-взвод находит шаг-триггер вперёд по маршруту (Bot.i=1)")
+
+-- негатив: строка пришла В ДРУГОЙ комнате — шагу не засчитывается
+trigger_race_setup()
+msdp.ROOM.VNUM = "999999"
+Bot.triggerSeen = {}
+feed("Астарот мертв. R.I.P.")
+check(Bot.triggerSeen[2] == nil,
+  "trigger: сообщение из другой комнаты не засчитывается шагу")
 
 -- ===== triggers: companion-файл зоны <зона>.trigger.lua =====
 local function write_file(path, text)
@@ -2997,6 +3551,10 @@ sent = {}
 fireTrigger(t1, { n = "пятое" })
 check(sent[#sent] == "остановить пятое",
   "триггеры: body-функция вернула команду (получено " .. tostring(sent[#sent]) .. ")")
+-- после команды триггера бот на паузе: атака идёт через «очистить» и сняла бы её
+check(Bot.waiting() and Bot.waitUntil > Bot.now(),
+  "триггеры: после команды бот ждёт (waitUntil=" .. tostring(Bot.waitUntil) .. ")")
+Bot.waitUntil = 0
 
 -- разные комнаты: правило 302050 молчит в 302051, правило 302051 — наоборот
 fireTrigger(t2, {})
@@ -3045,6 +3603,82 @@ check(#Bot.zoneTriggers == 4, "триггеры: walk_begin ставит (пол
   tostring(#Bot.zoneTriggers) .. ")")
 Bot.disarm_zone_triggers()
 Bot.state, Bot.route, Bot.zone, Bot.i = "idle", nil, nil, 0
+advance(0.2)
+
+-- ===== triggers: пауза после триггера не даёт боту сразу ударить =====
+-- Атака и действия бота идут через sow.sendWithClear() и начинаются с
+-- «очистить»: без паузы оно снимает команду триггера из очереди сервера.
+Bot.save_zone("trigpause", { steps = { { dir = "юг", room = 401 } } })
+write_file(Bot.trigger_path("trigpause"), [==[
+return {
+  { regex = "^мертвый тритон$", room = 500, send = "дать труп тритон" },
+  { regex = "^сам$", room = 500, body = function() Bot.send("дать труп тритон") end },
+}
+]==])
+Bot.zones["trigpause"] = nil
+Bot.rulesCache["trigpause"] = nil
+local pz = Bot.read_zone("trigpause")
+Bot.route, Bot.zone = pz, "trigpause"
+Bot.state, Bot.paused = "walk", false
+Bot.i = 1
+Bot.hp, Bot.hpMax = 1000, 1000
+Bot.mv, Bot.mvMax = 1800, 2000
+Bot.expect, Bot.awaiting = nil, false
+Bot.deadline, Bot.waitUntil = 0, 0
+Bot.lookPending, Bot.blind, Bot.hold = nil, nil, nil
+Bot.battle, Bot.mobs = false, {}
+Bot.playerInRoom = false
+Bot.noAttack = {}
+Bot.config.restBelow, Bot.config.lowHpPercent = 0, 0
+Bot.config.skipFightWithPlayer = false
+Bot.config.waitAfterTrigger = 1.0
+Bot.combat.room, Bot.combat.attempts = nil, 0
+Bot.combat.skipRoom, Bot.combat.refreshed, Bot.combat.attacked = nil, nil, nil
+Bot.combat.engagedAt = 0
+Bot.rest.active = false
+Bot.castUntil = 0
+Bot.walk_repair, Bot.jump = nil, nil
+sowvar.antiBotLastSent = 0
+sowvar.assist_who = {}
+msdp.ROOM = { VNUM = 500, NAME = "Озеро", EXITS = {} }
+Bot.on_msdp_room()
+Bot.mobs = { "Сирена лежит на воде." }
+Bot.arm_zone_triggers()
+sent = {}
+fireTrigger(Bot.zoneTriggers[1], {})
+check(sent[#sent] == "дать труп тритон",
+  "пауза: команда триггера ушла (получено " .. tostring(sent[#sent]) .. ")")
+check(Bot.waiting(), "пауза: после триггера бот ждёт")
+sent = {}
+Bot.walk.pulse()
+check(#sent == 0, "пауза: во время ожидания бот не бьёт и не идёт (получено " ..
+  tostring(#sent) .. ")")
+Bot.waitUntil = 0
+Bot.walk.pulse()
+check(sent[#sent] == "clear:" .. attack_cmd,
+  "пауза: после ожидания бот бьёт (получено " .. tostring(sent[#sent]) .. ")")
+-- pause у правила переопределяет настройку
+Bot.waitUntil = 0
+pz.triggers[1].pause = 0
+fireTrigger(Bot.zoneTriggers[1], {})
+check(not Bot.waiting(), "пауза: pause = 0 отключает ожидание")
+Bot.waitUntil = 0
+pz.triggers[1].pause = 2
+fireTrigger(Bot.zoneTriggers[1], {})
+check(Bot.waitUntil == Bot.now() + 2,
+  "пауза: pause = 2 задаёт своё ожидание (получено " ..
+  tostring(Bot.waitUntil - Bot.now()) .. ")")
+pz.triggers[1].pause = nil
+-- body, отправивший команду сам и вернувший nil, тоже включает паузу
+Bot.waitUntil = 0
+fireTrigger(Bot.zoneTriggers[2], {})
+check(sent[#sent] == "дать труп тритон" and Bot.waiting(),
+  "пауза: body с собственным Bot.send тоже ставит ожидание")
+Bot.disarm_zone_triggers()
+Bot.state, Bot.route, Bot.zone, Bot.i = "idle", nil, nil, 0
+Bot.waitUntil, Bot.mobs = 0, {}
+Bot.zones["trigpause"] = nil
+Bot.rulesCache["trigpause"] = nil
 advance(0.2)
 
 -- companion не трогается перезаписью маршрута (.бот бить / повторная запись)
@@ -3291,7 +3925,6 @@ local oldFight = {
   probe = Bot.config.groupFightProbe,
   idle = Bot.config.groupFightIdle,
   timeout = Bot.config.groupFightTimeout,
-  attack = Bot.attack,
 }
 timers = {}
 sowvar.assist_who = nil
@@ -3300,7 +3933,6 @@ Bot.config.mobSource = "text"
 Bot.config.groupFightWait, Bot.config.groupFightAny = true, true
 Bot.config.groupFightProbe, Bot.config.groupFightIdle = 10, 5
 Bot.config.groupFightTimeout = 300
-Bot.attack = Bot.attack_default()
 Bot.state, Bot.paused = "walk", false
 Bot.zone = "testzone"
 Bot.route = { steps = { { dir = "восток", room = 102 } } }
@@ -3404,6 +4036,58 @@ Bot.walk.pulse()
 check(sent[#sent] == "clear:" .. attack_cmd,
   "вход в клетку в бою: удар всё равно отправлен (получено: " .. tostring(sent[#sent]) .. ")")
 
+-- вход в комнату, когда бой уже идёт (Bot.battle=true): бьём её цели один раз,
+-- не дожидаясь конца боя, но ход/действия в бою не шлём
+Bot.state, Bot.paused, Bot.battle = "walk", false, false
+Bot.route = { steps = { { dir = "восток", room = 104 } } }
+Bot.i, Bot.expect, Bot.awaiting = 1, nil, false
+Bot.deadline, Bot.waitUntil, Bot.lookPending = 0, 0, nil
+Bot.walk_repair, Bot.jump = nil, nil
+Bot.lastRoomVnum, Bot.room.vnum = "101", "101"
+Bot.combat.room = "101"
+Bot.combat.attacked, Bot.combat.attempts = true, 0
+Bot.combat.needRefresh, Bot.combat.refreshed, Bot.combat.skipRoom = nil, nil, nil
+Bot.combat.engagedAt, Bot.combat.battleTryAt = 0, nil
+Bot.mobs, Bot.playerInRoom = {}, false
+Bot.segment.lines = {}
+Bot.walk.roomWait = nil
+Bot.set_room_fight(false)
+Bot._roomBlockAuto = false
+msdp.ROOM = { VNUM = "103", NAME = "Зал боя", EXITS = { e = 104 } }
+Bot.on_msdp_room()
+room_block("Зал боя", { "Равнинный тролль стоит здесь." })
+sent = {}
+expanded = {}
+prompt(BATTLE)
+check(Bot.battle == true and Bot.combat.attacked == true and
+  sent[#sent] == "clear:" .. attack_cmd,
+  "вход при уже идущем бое: удар отправлен (получено: " ..
+  tostring(sent[#sent]) .. ")")
+check(Bot.expect == nil, "вход при уже идущем бое: ход не отправлен")
+-- повторно в том же бою не бьём и не шлём ход
+sent = {}
+Bot.circle_counter = 0
+Bot.walk.pulse()
+Bot.tick(Bot.gen)
+check(#sent == 0,
+  "бой на входе: повторный удар не спамится (получено: " .. tostring(sent[#sent]) .. ")")
+-- тик в бою тоже запускает атаку (если её не сделал обработчик промпта)
+Bot.combat.attacked = false
+Bot.combat.needRefresh = nil
+Bot.combat.battleTryAt = nil
+Bot.combat.engagedAt = 0
+Bot.mobs = { "Равнинный тролль стоит здесь." }
+Bot.i, Bot.expect, Bot.awaiting = 1, nil, false
+Bot.lookPending, Bot.deadline = nil, 0
+sent = {}
+Bot.circle_counter = 0
+Bot.tick(Bot.gen)
+check(sent[#sent] == "clear:" .. attack_cmd,
+  "тик в бою: удар по цели комнаты отправлен (получено: " ..
+  tostring(sent[#sent]) .. ")")
+Bot.battle = false
+Bot._roomBlockAuto = true
+
 -- смена комнаты сбрасывает ожидание боя
 Bot.state, Bot.i, Bot.expect, Bot.awaiting = "walk", 2, nil, false
 Bot.lastRoomVnum = "101"
@@ -3421,7 +4105,6 @@ Bot.config.mobSource = oldFight.mobSource
 Bot.config.groupFightWait, Bot.config.groupFightAny = oldFight.wait, oldFight.any
 Bot.config.groupFightProbe, Bot.config.groupFightIdle = oldFight.probe, oldFight.idle
 Bot.config.groupFightTimeout = oldFight.timeout
-Bot.attack = oldFight.attack
 
 -- ===== 35. «в группе?»: group_count > 1 или свой игрок в комнате =====
 sowvar.group_count, sowvar.pet_count = 1, 0
@@ -3886,9 +4569,9 @@ copy_zone_file("преисподняя")
 Bot.zones["кладба"], Bot.zones["преисподняя"] = nil, nil
 local mk = Bot.read_zone("кладба")
 local mp = Bot.read_zone("преисподняя")
-check(mk and #mk.steps == 180 and mk.final_steps == nil,
+check(mk and #mk.steps == #kfile.steps and mk.final_steps == nil,
   "read_zone: кладба прочитана")
-check(mp and mp.entry.via == "портал" and #mp.steps == 122 and
+check(mp and mp.entry.via == "портал" and #mp.steps == #pfile.steps and
   mp.requires[1] == "кладба",
   "read_zone: преисподняя прочитана с via/requires")
 

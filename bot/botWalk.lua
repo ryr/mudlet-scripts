@@ -10,12 +10,18 @@
 -- включается recovery: мягкий ресинк по маршруту, затем generic_mapper
 -- (getPath) — и всё это тем же пошаговым циклом, с добиванием мобов.
 --
--- Зависимости: BotCore (глобал Bot), BotCombat (botkill), mapper.lua.
+-- Зависимости: BotCore (глобал Bot), BotCombat (удар по номеру), mapper.lua.
 -- =====================================================================
 
 Bot = Bot or {}
 Bot.walk = Bot.walk or {}
 local W = Bot.walk
+
+-- Пред-взвод шага-триггера: сообщение могло прийти РАНЬШЕ, чем шаг стал активным.
+-- Пока в комнате идёт бой, W.pulse не доходит до шага (in_battle), а строку
+-- («Астарот мертв» и т.п.) уже прислали. W.prearm_line запоминает её по индексу
+-- шага, и когда walk до шага доберётся — он просто идёт дальше.
+Bot.triggerSeen = Bot.triggerSeen or {}
 
 local function fmt(...)
   return string.format(...)
@@ -94,23 +100,93 @@ function W.begin()
   Bot.act_retry = 0
   Bot.act_wait = nil
   Bot.trigger = nil
+  Bot.triggerSeen = {}
   Bot.hold = nil
   Bot.holdWarned = nil
   Bot.cast_reset()
   Bot.actAt = 0
   Bot.actFrom = nil
   Bot.final_i = nil
+  W.roomChangedAt = Bot.now()
+  W.roomWait = nil
   W.resync()
   Bot.dbg("[walk] старт с шага " .. tostring(Bot.i) .. " из " ..
     tostring(#(Bot.route and Bot.route.steps or {})))
   W.pulse()
 end
 
+-- ===================== свежесть блока комнаты =====================
+-- После смены VNUM нужен блок именно этой комнаты: иначе можно уйти дальше,
+-- не увидев мобов, или ударить по списку/номерам прошлой комнаты.
+function W.room_block_ready()
+  local wait = W.roomWait
+  if not wait then return true end
+  local vnum = tostring(Bot.vnum() or "")
+  if wait.vnum ~= vnum then return true end
+  if tostring(Bot.roomBlockVnum or "") == vnum and
+     (Bot.roomBlockAt or 0) >= (wait.notBefore or 0) then
+    W.roomWait = nil
+    return true
+  end
+  return false
+end
+
+-- ждём блок после хода/действия; через короткую паузу сами просим look,
+-- чтобы не ждать вечно и не слать его на каждый тик
+function W.wait_room_block()
+  local wait = W.roomWait
+  if not wait then return end
+  if Bot.lookPending and Bot.now() < Bot.lookPending then return end
+  local look_wait = tonumber(Bot.config.lookWait) or 2
+  if not wait.looked then
+    if Bot.now() - (wait.at or 0) < 0.5 then return end
+    wait.looked = true
+    wait.lookAt = Bot.now()
+    Bot.dbg("[room] свежего блока после смены комнаты нет — запрашиваю look краткий")
+    Bot.send("look краткий")
+    return
+  end
+  if Bot.now() - (wait.lookAt or 0) >= look_wait then
+    -- look не принёс блок: не блокируем маршрут навсегда (как таймаут lookWait),
+    -- но и не используем список существ прошлой комнаты
+    Bot.dbg("[room] свежий блок комнаты не пришёл даже после look — продолжаю")
+    Bot.mobs = {}
+    Bot.playerInRoom = false
+    W.roomWait = nil
+  end
+end
+
 -- ===================== основной цикл =====================
+
+-- В бою маршрут стоит (ходы/действия не шлём), но цели комнаты всё равно
+-- атакуем: бой мог начаться уже при входе (агрессия/группа), и без этого бот
+-- вообще не бьёт. Повторный удар в той же комнате блокирует C.attacked.
+function W.battle_pulse()
+  if Bot.state ~= "walk" or Bot.paused then return end
+  if Bot.expect or Bot.awaiting or Bot.waiting() then return end
+  if Bot.lookPending and Bot.now() < Bot.lookPending then return end
+  if not Bot.route or Bot.blind then return end
+  if Bot.hp_critical() then
+    return Bot.fail("HP " .. tostring(Bot.hp) .. "/" .. tostring(Bot.hpMax) ..
+      " ниже порога — останавливаюсь")
+  end
+  if Bot.walk_repair then return end
+  -- после смены комнаты не бьём по списку существ прошлой комнаты
+  if not W.room_block_ready() then
+    W.wait_room_block()
+    return
+  end
+  if Bot.combat and Bot.combat.should_fight and Bot.combat.should_fight() then
+    return Bot.combat.engage()
+  end
+end
 
 function W.pulse()
   if Bot.state ~= "walk" or Bot.paused then return end
-  if Bot.expect or Bot.awaiting or Bot.waiting() or Bot.in_battle() then return end
+  -- бой не отменяет атаку по доступным целям комнаты; ходы/действия в бою
+  -- по-прежнему не шлются
+  if Bot.in_battle() then return W.battle_pulse() end
+  if Bot.expect or Bot.awaiting or Bot.waiting() then return end
   -- ждём блок комнаты в ответ на look (после боя / обновления комнаты)
   if Bot.lookPending and Bot.now() < Bot.lookPending then return end
   if not Bot.route then return end
@@ -129,9 +205,15 @@ function W.pulse()
   -- kill отправлен, ждём боевой промпт — шаг не двигаем
   if Bot.combat and Bot.combat.pending and Bot.combat.pending() then return end
   if Bot.rest_tick() then return end
+  if Bot.state ~= "walk" then return end   -- отдых по таймауту мог остановить бота
   if Bot.needs_rest() then return Bot.rest_start() end
 
   if Bot.walk_repair then return W.repair_step() end
+  -- после смены комнаты не идём дальше и не бьём, пока не пришёл её блок
+  if not W.room_block_ready() then
+    W.wait_room_block()
+    return
+  end
 
   while true do
     -- финальные действия (после возврата в город) не должны уходить в бой
@@ -141,7 +223,7 @@ function W.pulse()
       if Bot.room_fight_wait() then return end
       return W.final_pulse()
     end
-    -- сначала бой: на входе в клетку botkill запускает бой, даже если моб не агро
+    -- сначала бой: на входе в клетку удар по номеру запускает бой, даже если моб не агро
     if Bot.combat and Bot.combat.should_fight and Bot.combat.should_fight() then
       return Bot.combat.engage()
     end
@@ -153,6 +235,7 @@ function W.pulse()
 
     local step = Bot.route.steps[Bot.i]
     if step.cmd then
+      -- (шаг-действие может отложиться, если каст и «очистить» запрещено)
       -- Действие выполняется в step.room. Если мы ещё не там (предыдущий перенос
       -- опоздал или не сработал) — ждём, пока комната не совпадёт: действовать
       -- в чужой комнате нельзя.
@@ -171,9 +254,21 @@ function W.pulse()
       end
       Bot.act_retry = 0
       Bot.act_wait = nil
-      Bot.i = Bot.i + 1
       Bot.dbg("[act] " .. step.cmd)
-      Bot.run_action(step.cmd)
+      local ok, why = Bot.run_action(step.cmd)
+      if not ok then
+        if why == "deferred" then
+          -- действие не ушло (каст, а «очистить» сейчас запрещено): шаг не
+          -- продвигаем, повторим после паузы
+          Bot.dbg("[act] действие отложено: " .. tostring(step.cmd))
+          Bot.wait(math.max(tonumber(Bot.config.waitAfterAct) or 1, 1))
+          return
+        end
+        -- настоящая ошибка действия: не зацикливаемся на шаге
+        if Bot.paused then return end
+        return Bot.fail("действие «" .. tostring(step.cmd) .. "» не выполнено")
+      end
+      Bot.i = Bot.i + 1
       -- действие могло сменить комнату (портал) — сервер выполняет его из
       -- очереди, поэтому следующий ход ждёт «осадку» (см. W.move, cmdRoomWait)
       Bot.actAt = Bot.now()
@@ -182,24 +277,33 @@ function W.pulse()
       if Bot.config.waitAfterAct > 0 then Bot.wait(Bot.config.waitAfterAct) end
       if Bot.waiting() or Bot.in_battle() or Bot.paused then return end
     elseif step.trigger then
-      -- ждём от сервера строку-синхронизацию (например, «мост опустился»)
-      if not Bot.trigger or Bot.trigger.step ~= Bot.i then
-        local timeout = tonumber(step.timeout) or tonumber(Bot.config.triggerTimeout) or 10
-        Bot.trigger = {
-          text = Bot.fold(step.trigger),
-          step = Bot.i,
-          deadline = Bot.now() + timeout,
-        }
-        Bot.dbg("[trigger] жду сообщение: " .. tostring(step.trigger) ..
-          " (шаг " .. tostring(Bot.i) .. ", таймаут " .. tostring(timeout) .. "с)")
-      end
-      if Bot.now() > (Bot.trigger.deadline or 0) then
-        local text = tostring(step.trigger)
+      -- сообщение могло прийти РАНЬШЕ, чем шаг стал активным (пока шёл бой,
+      -- W.pulse до шага не доходил). W.prearm_line его запомнил — идём дальше.
+      if Bot.triggerSeen and Bot.triggerSeen[Bot.i] then
+        Bot.triggerSeen[Bot.i] = nil
         Bot.trigger = nil
-        return Bot.fail("не дождался сообщения «" .. text .. "» (шаг " ..
-          tostring(Bot.i) .. ")")
+        Bot.echo("<green>[ждём] сообщение уже приходило — иду дальше")
+        Bot.i = Bot.i + 1
+      else
+        -- ждём от сервера строку-синхронизацию (например, «мост опустился»)
+        if not Bot.trigger or Bot.trigger.step ~= Bot.i then
+          local timeout = tonumber(step.timeout) or tonumber(Bot.config.triggerTimeout) or 10
+          Bot.trigger = {
+            text = Bot.fold(step.trigger),
+            step = Bot.i,
+            deadline = Bot.now() + timeout,
+          }
+          Bot.dbg("[trigger] жду сообщение: " .. tostring(step.trigger) ..
+            " (шаг " .. tostring(Bot.i) .. ", таймаут " .. tostring(timeout) .. "с)")
+        end
+        if Bot.now() > (Bot.trigger.deadline or 0) then
+          local text = tostring(step.trigger)
+          Bot.trigger = nil
+          return Bot.fail("не дождался сообщения «" .. text .. "» (шаг " ..
+            tostring(Bot.i) .. ")")
+        end
+        return
       end
-      return
     elseif step.wait then
       Bot.i = Bot.i + 1
       local sec = tonumber(step.wait) or 1
@@ -213,6 +317,73 @@ function W.pulse()
       Bot.i = Bot.i + 1
     else
       return W.move(step)
+    end
+  end
+end
+
+-- ближайший впереди шаг-триггер, чья комната — текущая: индекс в route.steps или nil
+function W.prearm_target()
+  if Bot.state ~= "walk" or not Bot.route then return nil end
+  local vnum = Bot.vnum()
+  if vnum == "" then return nil end
+  local steps = Bot.route.steps
+  for j = Bot.i, #steps do
+    local st = steps[j]
+    if st.trigger then
+      if not st.room or tostring(st.room) == vnum then return j end
+      return nil
+    end
+    -- dir/cmd/wait вне текущей комнаты — дальше не смотрим
+    if st.room and tostring(st.room) ~= vnum then return nil end
+  end
+  return nil
+end
+
+-- то же для финальных шагов (после маршрута), ключ в triggerSeen — "f:<i>"
+function W.final_prearm_target()
+  if Bot.state ~= "walk" or not Bot.route then return nil end
+  if Bot.i <= #Bot.route.steps then return nil end
+  local fs = Bot.route.final_steps
+  if not fs or #fs == 0 then return nil end
+  local vnum = Bot.vnum()
+  if vnum == "" then return nil end
+  for j = (Bot.final_i or 1), #fs do
+    local st = fs[j]
+    if st.trigger then
+      if not st.room or tostring(st.room) == vnum then return j end
+      return nil
+    end
+    if st.room and tostring(st.room) ~= vnum then return nil end
+  end
+  return nil
+end
+
+-- пред-взвод: строку видели, пока шаг-триггер ещё не был активен (шёл бой)
+function W.prearm_line(line)
+  if Bot.state ~= "walk" or not Bot.route then return end
+  -- живое ожидание уже взведено (self.step активен) — им занимается W.trigger_line
+  if Bot.trigger then return end
+  local s = Bot.fold(line or "")
+  local j = W.prearm_target()
+  if j then
+    local st = Bot.route.steps[j]
+    if st and st.trigger and s:find(Bot.fold(st.trigger), 1, true) then
+      if not Bot.triggerSeen[j] then
+        Bot.triggerSeen[j] = true
+        Bot.echo("<green>[ждём] сообщение пришло заранее: <reset>" .. tostring(line))
+      end
+      return
+    end
+  end
+  local fj = W.final_prearm_target()
+  if fj then
+    local st = Bot.route.final_steps[fj]
+    local key = "f:" .. tostring(fj)
+    if st and st.trigger and s:find(Bot.fold(st.trigger), 1, true) then
+      if not Bot.triggerSeen[key] then
+        Bot.triggerSeen[key] = true
+        Bot.echo("<green>[ждём] сообщение пришло заранее: <reset>" .. tostring(line))
+      end
     end
   end
 end
@@ -251,31 +422,50 @@ function W.final_pulse()
   while Bot.final_i <= #fs do
     local step = fs[Bot.final_i]
     if step.cmd then
-      Bot.final_i = Bot.final_i + 1
       Bot.dbg("[final] " .. tostring(step.cmd))
-      Bot.run_action(step.cmd)
+      local ok, why = Bot.run_action(step.cmd)
+      if not ok then
+        if why == "deferred" then
+          Bot.dbg("[final] действие отложено: " .. tostring(step.cmd))
+          Bot.wait(math.max(tonumber(Bot.config.waitAfterAct) or 1, 1))
+          return
+        end
+        if Bot.paused then return end
+        return Bot.fail("финальное действие «" .. tostring(step.cmd) ..
+          "» не выполнено")
+      end
+      Bot.final_i = Bot.final_i + 1
       Bot.act_wait = true
       if (Bot.config.waitAfterAct or 0) > 0 then Bot.wait(Bot.config.waitAfterAct) end
       if Bot.waiting() or Bot.in_battle() or Bot.paused then return end
     elseif step.trigger then
-      if not Bot.trigger or not Bot.trigger.final or Bot.trigger.step ~= Bot.final_i then
-        local timeout = tonumber(step.timeout) or tonumber(Bot.config.triggerTimeout) or 10
-        Bot.trigger = {
-          text = Bot.fold(step.trigger),
-          step = Bot.final_i,
-          deadline = Bot.now() + timeout,
-          final = true,
-        }
-        Bot.dbg("[final] жду сообщение: " .. tostring(step.trigger) ..
-          " (шаг " .. tostring(Bot.final_i) .. ", таймаут " .. tostring(timeout) .. "с)")
-      end
-      if Bot.now() > (Bot.trigger.deadline or 0) then
-        local text = tostring(step.trigger)
+      local fkey = "f:" .. tostring(Bot.final_i)
+      if Bot.triggerSeen and Bot.triggerSeen[fkey] then
+        -- сообщение пришло заранее (пока шаг не был активен)
+        Bot.triggerSeen[fkey] = nil
         Bot.trigger = nil
-        return Bot.fail("не дождался сообщения «" .. text .. "» (финал, шаг " ..
-          tostring(Bot.final_i) .. ")")
+        Bot.echo("<green>[ждём] сообщение уже приходило — иду дальше (финал)")
+        Bot.final_i = Bot.final_i + 1
+      else
+        if not Bot.trigger or not Bot.trigger.final or Bot.trigger.step ~= Bot.final_i then
+          local timeout = tonumber(step.timeout) or tonumber(Bot.config.triggerTimeout) or 10
+          Bot.trigger = {
+            text = Bot.fold(step.trigger),
+            step = Bot.final_i,
+            deadline = Bot.now() + timeout,
+            final = true,
+          }
+          Bot.dbg("[final] жду сообщение: " .. tostring(step.trigger) ..
+            " (шаг " .. tostring(Bot.final_i) .. ", таймаут " .. tostring(timeout) .. "с)")
+        end
+        if Bot.now() > (Bot.trigger.deadline or 0) then
+          local text = tostring(step.trigger)
+          Bot.trigger = nil
+          return Bot.fail("не дождался сообщения «" .. text .. "» (финал, шаг " ..
+            tostring(Bot.final_i) .. ")")
+        end
+        return
       end
-      return
     elseif step.wait then
       Bot.final_i = Bot.final_i + 1
       local sec = tonumber(step.wait) or 1
@@ -455,13 +645,24 @@ function W.on_room(vnum)
   -- счётчик попыток двери, чтобы следующая дверь начинала с нуля
   local changed = Bot.lastRoomVnum ~= vnum
   if changed then
+    local prevChangedAt = W.roomChangedAt or 0
     Bot.lastRoomVnum = vnum
+    W.roomChangedAt = Bot.now()
+    W.roomWait = {
+      vnum = tostring(vnum or ""),
+      notBefore = prevChangedAt,
+      at = Bot.now(),
+      looked = false,
+    }
     Bot.doorAttempts = 0
     -- действие (портал/гонг) отработало: ждать «осадку» комнаты больше не нужно
     Bot.actAt = 0
     Bot.actFrom = nil
-    -- бой принадлежал комнате, из которой ушли: свежий блок выставит заново
+    -- бой и список существ принадлежали комнате, из которой ушли:
+    -- свежий блок новой комнаты выставит их заново
     Bot.set_room_fight(false)
+    Bot.mobs = {}
+    Bot.playerInRoom = false
     if Bot.hold then
       Bot.hold = nil
       Bot.holdWarned = nil
@@ -898,11 +1099,4 @@ function W.timeout()
   W.recover(step and step.room or nil)
 end
 
--- после боя: продолжаем с того же шага
-function W.resume()
-  if Bot.state ~= "walk" then return end
-  Bot.expect = nil
-  Bot.awaiting = false
-  Bot.deadline = 0
-  return W.pulse()
-end
+-- после боя: продолжаем с того же шага (см. Bot.resume_continue)

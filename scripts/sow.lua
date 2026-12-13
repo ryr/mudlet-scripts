@@ -72,7 +72,7 @@ if sowvar.is_necromancer then
   sowvar.pet_ingr = sowvar.staff_ingr
 end
 
-sowvar.loot_ingrs = sowvar.loot_ingrs or true
+sowvar.loot_ingrs = sowvar.loot_ingrs or false
 
 -- ротация заклинаний
 sowvar.necr_rotation_table = {
