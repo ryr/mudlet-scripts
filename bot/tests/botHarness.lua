@@ -3217,6 +3217,36 @@ local up = exv("U")
 check(up ~= nil and up:find("^[%- ]+$") ~= nil and up:find("%-") ~= nil,
   "панель: нет вверх — прочерк (получено «" .. tostring(up) .. "»)")
 
+-- ===== панель: зона вне прогона — из MSDP AREA =====
+Bot.zone, Bot.route, Bot.i = nil, nil, 0
+Bot.state, Bot.paused, Bot.battle = "idle", false, false
+msdp.ROOM = { VNUM = 100, NAME = "Зал", AREA = "Башня магов", EXITS = {} }
+Bot.on_msdp_room()
+local idle_panel = table.concat(Bot.panel_lines(), "|")
+check(idle_panel:find("Башня магов", 1, true) ~= nil,
+  "панель: вне прогона видно зону комнаты (получено: " .. idle_panel .. ")")
+check(idle_panel:find("VNUM: 100", 1, true) ~= nil,
+  "панель: VNUM на месте при зоне вне прогона (получено: " .. idle_panel .. ")")
+
+local idle_key = Bot.panel_key()
+msdp.ROOM = { VNUM = 100, NAME = "Зал", AREA = "Кладбище", EXITS = {} }
+Bot.on_msdp_room()
+check(Bot.panel_key() ~= idle_key,
+  "панель: смена зоны в простое меняет ключ (плашка перерисуется)")
+check(table.concat(Bot.panel_lines(), "|"):find("Кладбище", 1, true) ~= nil,
+  "панель: новая зона комнаты попала в плашку")
+
+-- в прогоне выводится зона маршрута, а зона комнаты не дублируется
+Bot.zone, Bot.i = "testzone", 1
+Bot.route = { steps = { { dir = "юг", room = 100 } } }
+local walk_panel = table.concat(Bot.panel_lines(), "|")
+check(walk_panel:find("testzone 1/1", 1, true) ~= nil,
+  "панель: в прогоне видно зону маршрута (получено: " .. walk_panel .. ")")
+check(walk_panel:find("Кладбище", 1, true) == nil,
+  "панель: в прогоне зона комнаты не дублируется (получено: " .. walk_panel .. ")")
+Bot.zone, Bot.route, Bot.i = nil, nil, 0
+Bot.state = "idle"
+
 -- ===== замер: строка моба не включает «замер» у игрока =====
 Bot.state = "walk"
 Bot.hold, Bot.holdWarned = nil, nil

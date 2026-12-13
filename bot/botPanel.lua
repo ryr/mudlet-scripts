@@ -6,6 +6,8 @@
 -- BotPanel — плашка состояния бота (Geyser)
 -- =====================================================================
 -- Показывает режим, зону, шаг/всего, VNUM комнаты, выходы (VNUM соседей или «-»), бой и паузу.
+-- Вне прогона (Bot.zone = nil) вместо зоны маршрута выводится зона текущей
+-- комнаты из MSDP (Bot.room.area): видно, где персонаж, даже без запуска бота.
 -- Обновляется из Bot.panelUpdate(), которую зовёт BotCore (раз в секунду
 -- и по событиям). Позиция настраивается в BotPanelConfig.
 --
@@ -63,7 +65,7 @@ end
 function Bot.panel_key()
   local ex = Bot.panel_exits()
   return table.concat({
-    tostring(Bot.state), tostring(Bot.zone),
+    tostring(Bot.state), tostring(Bot.zone), tostring(Bot.room.area),
     tostring(Bot.zone_rules and Bot.zone_rules().mode or "all"), tostring(Bot.i),
     tostring(#((Bot.route or {}).steps or {})),
     tostring(Bot.room.vnum), tostring(Bot.battle), tostring(Bot.paused),
@@ -90,12 +92,11 @@ function Bot.panel_lines()
     local mark = (Bot.zone_rules and Bot.zone_rules().mode == "list") and " [L]" or ""
     lines[#lines + 1] = string.format("%s%s %d/%d", tostring(Bot.zone), mark,
       tonumber(Bot.i) or 0, #((Bot.route or {}).steps or {}))
-  else
-    lines[#lines + 1] = string.format("VNUM: %s", tostring(Bot.room.vnum or "-"))
+  elseif Bot.room.area and Bot.room.area ~= "" then
+    -- вне прогона Bot.zone = nil: показываем зону, в которой стоит персонаж
+    lines[#lines + 1] = tostring(Bot.room.area)
   end
-  if Bot.zone then
-    lines[#lines + 1] = string.format("VNUM: %s", tostring(Bot.room.vnum or "-"))
-  end
+  lines[#lines + 1] = string.format("VNUM: %s", tostring(Bot.room.vnum or "-"))
   -- выходы: VNUM соседней комнаты по каждому направлению, «-» если выхода нет
   local ex = Bot.panel_exits()
   lines[#lines + 1] = table.concat({ ex[1], ex[2], ex[3] }, " ")

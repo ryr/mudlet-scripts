@@ -8,9 +8,10 @@
 #   make install-package           # только пакет sow (scripts/, triggers/, aliases/)
 #   make install-bot               # только пакет sowbot (bot/) + зоны bot/zones/
 #   make sync-zones                # только маршруты зон в профиль
+#   make import-zones              # зоны, записанные в игре: профиль -> bot/zones/
 #   make uninstall-package         # снять пакет sow
 #   make uninstall-bot             # снять пакет sowbot
-#   make dry-run                   # план: что будет собрано и синхронизировано
+#   make dry-run                   # план: что будет собрано, синхронизировано и импортировано
 #
 # Сборка (без Mudlet):
 #   make package                   # build/sow.mpackage
@@ -29,14 +30,15 @@
 
 PROFILE ?=
 
-SYNC_ZONES := python3 bot/tools/sync_zones.py
-MCP        := python3 bot/tools/mudlet_mcp.py
+SYNC_ZONES   := python3 bot/tools/sync_zones.py
+IMPORT_ZONES := python3 bot/tools/import_zones.py
+MCP          := python3 bot/tools/mudlet_mcp.py
 
 PROFILE_ARG = $(if $(PROFILE),--profile $(PROFILE),)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help install install-bot dry-run test check lua list zones sync-zones package package-bot package-vars install-package uninstall-package uninstall-bot
+.PHONY: help install install-bot dry-run test check lua list zones sync-zones import-zones package package-bot package-vars install-package uninstall-package uninstall-bot
 
 help:
 	@echo "mudlet-scripts — цели:"
@@ -46,9 +48,10 @@ help:
 	@echo "  make install-package           пакет sow: собрать и поставить в профиль"
 	@echo "  make install-bot               пакет sowbot: собрать, поставить, синхронизировать зоны"
 	@echo "  make sync-zones                только маршруты bot/zones/ → профиль (по дате изменения)"
+	@echo "  make import-zones              зоны, записанные в игре: профиль → bot/zones/"
 	@echo "  make uninstall-package         удалить пакет sow из профиля"
 	@echo "  make uninstall-bot             удалить пакет sowbot из профиля"
-	@echo "  make dry-run                   план: что будет собрано и синхронизировано"
+	@echo "  make dry-run                   план: что будет собрано, синхронизировано и импортировано"
 	@echo ""
 	@echo "  Сборка (Mudlet не нужен):"
 	@echo "  make package                   build/sow.mpackage — scripts/, triggers/, aliases/"
@@ -78,9 +81,14 @@ dry-run:
 	python3 tools/build_package.py --with-vars --dry-run
 	python3 tools/build_package.py --package sowbot --dry-run
 	$(SYNC_ZONES) --dry-run $(PROFILE_ARG)
+	$(IMPORT_ZONES) --dry-run $(PROFILE_ARG)
 
 sync-zones:
 	$(SYNC_ZONES) $(PROFILE_ARG)
+
+# обратная сторона sync-zones: забрать записанные в игре зоны из профиля
+import-zones:
+	$(IMPORT_ZONES) $(PROFILE_ARG)
 
 uninstall-bot:
 	python3 tools/install_package.py --package sowbot --uninstall $(PROFILE_ARG)

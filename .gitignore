@@ -3,4 +3,5 @@ __pycache__/
 *.pyc
 .env
 build/
+bot/zones/backup/
 .DS_Store

@@ -130,10 +130,13 @@ make package-bot       # build/sowbot.mpackage — из bot/ и bot/aliases/
 make install-package   # поставить пакет sow в профиль
 make install-bot       # поставить пакет sowbot и синхронизировать зоны
 make sync-zones        # только маршруты: bot/zones/ → профиль
+make import-zones      # зоны, записанные в игре: профиль → bot/zones/
 ```
 
 После установки в дереве Mudlet появляется папка `sow`. Маршруты зон — данные профиля:
 `make sync-zones` обновляет их по дате изменения, старые версии складывает в `backup`.
+`make import-zones` — обратное: забирает зону, записанную в игре, из профиля в репозиторий
+(сверяет содержимое и дату, заменяемый файл складывает в `bot/zones/backup`).
 
 ## Секреты и персонажи
 

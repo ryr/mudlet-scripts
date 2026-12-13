@@ -15,9 +15,9 @@
 |---|---|---|
 | `scripts/`, `triggers/`, `aliases/` | триггеры/алиасы/скрипты профиля, **источник истины** | `make package` → `make install-package` (пакет `sow`) |
 | `bot/*.lua`, `bot/aliases/` | бот автопрохождения зон (глобальная таблица `Bot`) | `make package-bot` → `make install-bot` (пакет `sowbot`) |
-| `bot/zones/` | маршруты зон, данные профиля | `make sync-zones` → `bot/tools/sync_zones.py` (по дате изменения) |
+| `bot/zones/` | маршруты зон, данные профиля | `make sync-zones` (в профиль) / `make import-zones` (из профиля), по дате изменения |
 | `tools/` | `build_package.py` (сборка, бутстрап `sowvar`), `install_package.py` | — |
-| `bot/tools/` | `sync_zones.py` (зоны), `mudlet_mcp.py` (CLI к MCP) | — |
+| `bot/tools/` | `sync_zones.py` (зоны в профиль), `import_zones.py` (зоны из профиля), `mudlet_mcp.py` (CLI к MCP) | — |
 | `tests/`, `bot/tests/` | стенды без Mudlet | `make test` |
 | `docs/` | справочники (цвета Mudlet) | — |
 | `build/` | артефакты сборки (`sow.xml`, `sow.mpackage`, `sowbot.*`), в `.gitignore` | — |
@@ -180,6 +180,10 @@ make lua CMD='print(saveProfile())'                    # сохранить пр
   + синхронизация зон); это же переподнимает `Bot` и перезапускает тик;
 - **новая зона бота** — `bot/zones/<имя>.lua` → `make install-bot` (зоны синхронизируются
   по дате изменения, старые бэкапятся);
+- **зону записали в игре** — `make import-zones` (`bot/tools/import_zones.py`): заберёт
+  `<профиль>/bot/zones/*.lua` в `bot/zones/` по содержимому и дате, заменяемый файл
+  репозитория — в `bot/zones/backup/`; `--dry-run` — только план, `--force` — перезаписать
+  более свежий файл репозитория;
 - **новый секрет/персонаж** — плейсхолдер в файле + значение в `.env`
   (шаблон в `.env.example`);
 - **разбор `attempt to index global 'X' (a nil value)`** — искать `"X."` в строковых
@@ -234,5 +238,6 @@ make lua CMD='print(saveProfile())'                    # сохранить пр
 - [docs/colors.md](docs/colors.md) — цвета в Mudlet (`cecho`, `decho`, `hecho`);
 - `Makefile` — все цели с комментариями (`make help`);
 - `tools/build_package.py` — формат шапки и сборка (в т. ч. бутстрап `sowvar`);
-- `tools/install_package.py`, `bot/tools/sync_zones.py` — установка пакетов и зон.
+- `tools/install_package.py`, `bot/tools/sync_zones.py`, `bot/tools/import_zones.py` —
+  установка пакетов, синхронизация и импорт зон.
 
