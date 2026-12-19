@@ -168,6 +168,37 @@ function Geyser.Label:new(args)
   return label
 end
 
+-- В Mudlet utf8 — luautf8: есть utf8.lower/upper/sub. Системный Lua даёт
+-- стандартную таблицу utf8 без lower, поэтому для стенда добавляем заглушку.
+if type(utf8) ~= "table" then utf8 = {} end
+if not utf8.lower then
+  -- прежняя реализация Bot.fold: UTF-8 А-П/Р-Я/Ё → строчные + ASCII
+  function utf8.lower(s)
+    s = tostring(s or "")
+    local out, i, n = {}, 1, #s
+    while i <= n do
+      local b = s:byte(i)
+      if b == 0xD0 and i + 1 <= n then
+        local b2 = s:byte(i + 1)
+        if b2 >= 0x90 and b2 <= 0x9F then
+          out[#out + 1] = string.char(0xD0, b2 + 0x20)
+        elseif b2 == 0x81 then
+          out[#out + 1] = string.char(0xD1, 0x91)
+        elseif b2 >= 0xA0 and b2 <= 0xAF then
+          out[#out + 1] = string.char(0xD1, b2 - 0x20)
+        else
+          out[#out + 1] = s:sub(i, i + 1)
+        end
+        i = i + 2
+      else
+        out[#out + 1] = string.sub(s, i, i):lower()
+        i = i + 1
+      end
+    end
+    return table.concat(out)
+  end
+end
+
 -- ===== загрузка скриптов =====
 local base = BASE
 dofile(base .. "botCore.lua")
@@ -2695,6 +2726,8 @@ check(lz2 and lz2.aggro["Пещерная тварь"] and lz2.noattack["610"],
 
 -- ключи имён: регистр, «имя до глагола», незнакомый глагол
 check(Bot.fold("Пещерная ТВАРЬ") == "пещерная тварь", "fold: русский регистр")
+check(Bot.fold("ЁЖИК В ТУМАНЕ") == "ёжик в тумане", "fold: Ё и кириллица")
+check(Bot.fold("Привет MiXeD") == "привет mixed", "fold: латиница и кириллица")
 check(Bot.has_word("Маленький зайчик щиплет травку.", "зайчик") == true,
   "has_word: короткое имя как отдельное слово")
 check(Bot.mob_key("Захудалый старикашка сидит тут.") == "Захудалый старикашка",

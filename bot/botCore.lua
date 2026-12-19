@@ -4107,32 +4107,11 @@ function Bot.mob_key(line)
   return head
 end
 
--- нижний регистр для русских букв: string.lower() в Lua трогает только ASCII.
--- UTF-8: А-П (D0 90..9F) → а-п (D0 B0..BF); Р-Я (D0 A0..AF) → р-я (D1 80..8F);
--- Ё (D0 81) → ё (D1 91). Остальные последовательности не меняем.
+-- нижний регистр: в Mudlet utf8 — luautf8, utf8.lower() корректно обрабатывает
+-- кириллицу (в отличие от string.lower(), который трогает только ASCII).
+-- В стенде системный Lua не имеет utf8.lower — его подменяет botHarness.lua.
 function Bot.fold(s)
-  s = tostring(s or "")
-  local out, i, n = {}, 1, #s
-  while i <= n do
-    local b = s:byte(i)
-    if b == 0xD0 and i + 1 <= n then
-      local b2 = s:byte(i + 1)
-      if b2 >= 0x90 and b2 <= 0x9F then
-        out[#out + 1] = string.char(0xD0, b2 + 0x20)
-      elseif b2 == 0x81 then
-        out[#out + 1] = string.char(0xD1, 0x91)
-      elseif b2 >= 0xA0 and b2 <= 0xAF then
-        out[#out + 1] = string.char(0xD1, b2 - 0x20)
-      else
-        out[#out + 1] = s:sub(i, i + 1)
-      end
-      i = i + 2
-    else
-      out[#out + 1] = string.sub(s, i, i):lower()
-      i = i + 1
-    end
-  end
-  return table.concat(out)
+  return utf8.lower(tostring(s or ""))
 end
 
 -- защищено ли существо: игрок из assist_who или согрупник.
