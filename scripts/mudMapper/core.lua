@@ -93,7 +93,7 @@ function MudMapper.area_id(name)
   local n = tostring(name or "sowmud")
   local areas = getAreaTable() or {}
   for k, v in pairs(areas) do
-    if string.lower(tostring(k)) == string.lower(n) then
+    if utf8.lower(tostring(k)) == utf8.lower(n) then
       return v
     end
   end
@@ -103,9 +103,7 @@ end
 -- является ли команда входом в портал (enter / войти, с аргументом или без)
 function MudMapper.is_portal_cmd(cmd)
   if not cmd then return nil end
-  local c = string.lower(string.trim(cmd))
-  -- string.lower не трогает кириллицу — приводим первую «В» вручную
-  c = c:gsub("^В", "в")
+  local c = utf8.lower(string.trim(cmd))
   if c == "войти" or c:match("^войти%s+%S") or c == "enter" or c:match("^enter%s+%S") then
     return string.trim(cmd)
   end
@@ -214,7 +212,7 @@ end
 -- нормализация направления
 function MudMapper.normalize_dir(dir)
   if not dir then return nil end
-  return MudMapper.dir_map[string.lower(string.trim(dir))]
+  return MudMapper.dir_map[utf8.lower(string.trim(dir))]
 end
 
 -- приводим выходы произвольной комнаты в соответствие с её MSDP-выходами
@@ -874,7 +872,7 @@ function MudMapper.mark_tp(room_id)
     local present = false
     local rfeats = (map.getRoomMapFeatures and map.getRoomMapFeatures(room_id)) or {}
     for _, f in ipairs(rfeats) do
-      if string.lower(tostring(f)) == string.lower(MudMapper.tp_feature) then present = true break end
+      if utf8.lower(tostring(f)) == utf8.lower(MudMapper.tp_feature) then present = true break end
     end
     if not present then
       map.roomCreateMapFeature(MudMapper.tp_feature, room_id)

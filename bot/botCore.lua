@@ -107,6 +107,8 @@ local config_defaults = {
   cmdRoomWait     = 2.0,    -- сек: после действия ждём смену комнаты, прежде чем идти
   zoneProbe       = "обл и",  -- запрос при записи: узнать смежные зоны ("" = не спрашивать)
   entryWait       = 5,      -- сек: ждём «Создан экземпляр зоны» после «гг !обл созда»
+  entryDeleteDelay = 3,     -- сек: пауза перед «гг !обл удалить» (успеть отменить,
+                            -- если экземпляр создал согрупник)
   entryDeleteWait = 2,      -- сек: пауза между «гг !обл удалить» и повторным «созда»
   entryMinDiff    = 0,      -- минимальная сложность при отказе сервера (0 = обычная, без +N)
   transitRerunCooldown = 2, -- сек: пауза между повторными перебегами к клетке входа
@@ -4548,11 +4550,23 @@ function Bot.on_attack_refused()
   end
 end
 
--- true — сервер ответил на наше «обл удалить», и мы ждём отправки повторного
--- «обл созда»: сообщения «экземпляр уже есть» относятся к старому, не к новому
+-- true — после «Для вас уже создан активный экземпляр зоны…» ждём отложенного
+-- «обл удалить» или повторного «обл созда» (фазы wait_delete/delete): сообщения
+-- «уже создан»/«через …», пришедшие в это окно, относятся к старому экземпляру
+-- и проход не запускают
 function Bot.entry_retry_waiting()
-  return Bot.state == "entry" and Bot.entryRetry ~= nil and
-    Bot.entryRetry.phase == "delete"
+  local r = Bot.entryRetry
+  return Bot.state == "entry" and r ~= nil and
+    (r.phase == "wait_delete" or r.phase == "delete")
+end
+
+-- экземпляр называется так же, как зона текущего входа
+function Bot.entry_same_zone(name)
+  local title = type(Bot.entry) == "table" and Bot.entry.title or nil
+  if not title or tostring(title) == "" or tostring(name or "") == "" then
+    return false
+  end
+  return Bot.instance_key(title) == Bot.instance_key(name)
 end
 
 -- экземпляр зоны уже существует: «… через 33 минуты 58 секунд» — не ждём
@@ -4575,8 +4589,11 @@ end
 
 -- «Для вас уже создан активный экземпляр зоны 'X'.» — висит свой экземпляр
 -- (остался с прошлого прогона или его создал согрупник): удаляем и создаём
--- заново. Попытка одна: если и второй раз не получилось — проходим существующий,
--- чтобы не стоять на месте (проход стартует только после второй неудачи).
+-- заново, но не сразу, а через entryDeleteDelay. Если за эту задержку согрупник
+-- создал экземпляр этой зоны (см. Bot.on_zone_group_spawn) — удаление
+-- отменяется, идём в созданную им зону и не трогаем её. Попытка одна: если и
+-- второй раз не получилось — проходим существующий, чтобы не стоять на месте
+-- (проход стартует только после второй неудачи).
 function Bot.on_zone_already(name)
   name = tostring(name or ""):gsub("^[%s'\"«»]+", ""):gsub("[%s'\"«»]+$", "")
   if Bot.state ~= "entry" then
@@ -4601,28 +4618,97 @@ function Bot.on_zone_already(name)
     Bot.entryDeadline = 0
     return Bot.walk_begin()
   end
+  local delay = tonumber(Bot.config.entryDeleteDelay) or 3
   local wait = tonumber(Bot.config.entryDeleteWait) or 2
-  Bot.entryRetry = { phase = "delete", at = Bot.now() }
-  -- таймаут прохода не должен сработать, пока идёт удаление и повторное создание
-  Bot.entryDeadline = Bot.now() + wait + (tonumber(Bot.config.entryWait) or 5)
-  Bot.echo("<orange>Экземпляр зоны «" .. name ..
-    "» уже есть — удаляю: <reset>" .. del)
-  if not Bot.send(del) then
-    Bot.entryRetry, Bot.entryDeadline = nil, 0
-    Bot.warn("<orange>Команда удаления не отправлена — прохожу существующий экземпляр")
+  -- согрупник только что создал этот экземпляр (сообщение могло прийти раньше
+  -- ответа «Для вас уже создан…»): его зону не удаляем, сразу идём в неё
+  local g = Bot.groupZone and Bot.groupZone[Bot.instance_key(name)]
+  if g and Bot.now() - (tonumber(g.at) or 0) <= delay then
+    Bot.echo("<green>Экземпляр зоны «" .. name .. "» создал согрупник " ..
+      tostring(g.who or "?") .. " — не удаляю, иду в него")
+    Bot.entryDeadline = 0
     return Bot.walk_begin()
   end
-  Bot.later(wait, "пересоздание экземпляра зоны", function()
-    if Bot.state ~= "entry" then return end
+  local retry = { phase = "wait_delete", at = Bot.now() }
+  Bot.entryRetry = retry
+  -- таймаут прохода не должен сработать, пока ждём задержку, удаление и пересоздание
+  Bot.entryDeadline = Bot.now() + delay + wait + (tonumber(Bot.config.entryWait) or 5)
+  Bot.echo("<orange>Экземпляр зоны «" .. name .. "» уже есть — удалю через " ..
+    tostring(delay) .. " с: <reset>" .. del)
+  if Bot.panelUpdate then Bot.panelUpdate() end
+  retry.timer = Bot.later(delay, "удаление экземпляра зоны", function()
+    if Bot.entryRetry ~= retry then return end
+    retry.timer = nil
+    if Bot.state ~= "entry" then
+      Bot.entryRetry, Bot.entryDeadline = nil, 0
+      return
+    end
     local cur = Bot.entry
-    local create = cur and Bot.entry_command(cur, Bot.entryTryDiff)
-    if not create then return end
-    Bot.entryRetry = { phase = "create", at = Bot.now() }
-    Bot.entryDeadline = Bot.now() + (tonumber(Bot.config.entryWait) or 5)
-    Bot.echo("<gray>Пробую создать экземпляр заново: <reset>" .. create)
-    Bot.send(create)
-    if Bot.panelUpdate then Bot.panelUpdate() end
+    local d = cur and Bot.entry_delete_command(cur)
+    if not d then
+      Bot.entryRetry, Bot.entryDeadline = nil, 0
+      Bot.warn("<orange>Активный экземпляр «" .. name ..
+        "» уже есть, но в зоне нет entry.dir/via — удалить не могу, прохожу существующий")
+      return Bot.walk_begin()
+    end
+    Bot.echo("<orange>Удаляю экземпляр зоны «" .. name .. "»: <reset>" .. d)
+    if not Bot.send(d) then
+      Bot.entryRetry, Bot.entryDeadline = nil, 0
+      Bot.warn("<orange>Команда удаления не отправлена — прохожу существующий экземпляр")
+      return Bot.walk_begin()
+    end
+    retry.phase, retry.at = "delete", Bot.now()
+    retry.timer = Bot.later(wait, "пересоздание экземпляра зоны", function()
+      if Bot.entryRetry ~= retry then return end
+      retry.timer = nil
+      if Bot.state ~= "entry" then
+        Bot.entryRetry, Bot.entryDeadline = nil, 0
+        return
+      end
+      local cur = Bot.entry
+      local create = cur and Bot.entry_command(cur, Bot.entryTryDiff)
+      if not create then
+        Bot.entryRetry, Bot.entryDeadline = nil, 0
+        return Bot.walk_begin()
+      end
+      retry.phase, retry.at = "create", Bot.now()
+      Bot.entryDeadline = Bot.now() + (tonumber(Bot.config.entryWait) or 5)
+      Bot.echo("<gray>Пробую создать экземпляр заново: <reset>" .. create)
+      Bot.send(create)
+      if Bot.panelUpdate then Bot.panelUpdate() end
+    end)
   end)
+end
+
+-- «Мряка создал экземпляр зоны 'Башня Амон Сул' (сложность +1).» — согрупник
+-- создал экземпляр зоны. Запоминаем (ответ «Для вас уже создан…» мог прийти
+-- раньше или прийти следом) и, если это зона нашего входа, отменяем удаление:
+-- идём в экземпляр согрупника, его зону не удаляем.
+function Bot.on_zone_group_spawn(who, name)
+  who = Bot.trim(tostring(who or ""))
+  name = Bot.trim(tostring(name or ""))
+  local key = Bot.instance_key(name)
+  if key == "" then return end
+  Bot.groupZone = Bot.groupZone or {}
+  Bot.groupZone[key] = { name = name, who = who, at = Bot.now() }
+  if Bot.state ~= "entry" or not Bot.entry_same_zone(name) then return end
+  local retry = Bot.entryRetry
+  local what = " — иду в него"
+  if retry then
+    if retry.timer then
+      killTimer(retry.timer)
+      retry.timer = nil
+    end
+    if retry.phase == "wait_delete" then
+      what = " — удаление отменено, иду в него"
+    elseif retry.phase == "delete" then
+      what = " — повторное создание отменено, иду в него"
+    end
+  end
+  Bot.entryRetry, Bot.entryDeadline = nil, 0
+  Bot.echo("<green>Согрупник " .. (who ~= "" and who or "?") ..
+    " создал экземпляр зоны «" .. name .. "»" .. what)
+  return Bot.walk_begin()
 end
 
 -- описание шага маршрута для вывода
@@ -5192,6 +5278,15 @@ function Bot.arm_triggers()
     function()
       Bot.safe("экземпляр уже создан", Bot.on_zone_already,
         matches and matches[2] or "")
+    end)
+  -- согрупник создал экземпляр зоны: «Мряка создал экземпляр зоны 'X' (сложность +1).»
+  -- если наш экземпляр ещё только собирались удалить — удаление отменяем
+  -- (см. Bot.on_zone_group_spawn). Класс букв не используем: rex без UTF-8
+  T.zoneGroupSpawn = tempRegexTrigger(
+    "^(.+?) (?:создал|создала|создали) экземпляр зоны '([^']+)'",
+    function()
+      Bot.safe("зона согрупника", Bot.on_zone_group_spawn,
+        matches and matches[2] or "", matches and matches[3] or "")
     end)
   -- сервер запретил атаку: мирное/квестовое существо — запоминаем и больше не бьём
   T.refused = tempRegexTrigger("^Ваши убеждения не позволяют вам сделать этого",

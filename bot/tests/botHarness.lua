@@ -37,6 +37,16 @@ local expanded = {}
 local attack_cmd = "колд доминирование"
 sowvar = {}
 sow = {}
+-- как scripts/functions.lua профиля: «600000» → «600.000»
+function sow.digit_fmt(num)
+  local s = tostring(num)
+  local result, len = "", #s
+  for i = 1, len do
+    result = result .. s:sub(i, i)
+    if (len - i) % 3 == 0 and i < len then result = result .. "." end
+  end
+  return result
+end
 sowvar.group_count, sowvar.pet_count = 1, 0
 -- профильный триггер статусной строки (triggers/misc/prompt.lua) держит in_fight/target
 sowvar.is_fighting, sowvar.target = false, ""
@@ -296,7 +306,7 @@ check(statsCsv:find(";moneyzone;0;600;2;\n", 1, true) ~= nil,
   "статистика: дельта монет от старта зоны, формат stats.csv прежний")
 local summary = table.concat(captured)
 check(summary:find("монет 600", 1, true) ~= nil and
-  summary:find("опыта 4500", 1, true) ~= nil and
+  summary:find("опыта 4.500", 1, true) ~= nil and
   summary:find(", боёв 2", 1, true) ~= nil,
   "статистика: в итоге зоны монеты, дельта опыта и бои (" .. summary .. ")")
 Bot.money, Bot.hpMax, Bot.mvMax, Bot.exp = 0, 0, 0, 0
@@ -960,26 +970,52 @@ check(Bot.entryDeadline == 0, "кулдаун: таймер ожидания с�
 Bot.state, Bot.route = "idle", nil
 
 -- ===== 7e. «Для вас уже создан активный экземпляр зоны»: удалить и создать заново =====
-Bot.route = { steps = { { dir = "войти", room = 402 } } }
-Bot.i = 1
-Bot.state = "entry"
-Bot.entry = { vnum = "400", via = "портал", maxdiff = 3, num = 134, title = "Преисподняя" }
-Bot.entryDone = true
-Bot.entryTryDiff, Bot.entryTried = 3, { [3] = true }
-Bot.entryRetry, Bot.entryDeadline = nil, Bot.now() + 5
-Bot.paused, Bot.battle = false, false
-Bot.deadline, Bot.waitUntil, Bot.lookPending = 0, 0, nil
-Bot.mobs, Bot.combat.engagedAt, Bot.combat.skipRoom = {}, 0, nil
-sent = {}
+local function sent_has(part)
+  for _, cmd in ipairs(sent) do
+    if tostring(cmd):find(part, 1, true) then return true end
+  end
+  return false
+end
+local function setup_entry_retry()
+  Bot.route = { steps = { { dir = "войти", room = 402 } } }
+  Bot.i = 1
+  Bot.state = "entry"
+  Bot.entry = { vnum = "400", via = "портал", maxdiff = 3, num = 134, title = "Преисподняя" }
+  Bot.entryDone = true
+  Bot.entryTryDiff, Bot.entryTried = 3, { [3] = true }
+  Bot.entryRetry, Bot.entryDeadline = nil, Bot.now() + 5
+  Bot.paused, Bot.battle = false, false
+  Bot.deadline, Bot.waitUntil, Bot.lookPending = 0, 0, nil
+  Bot.mobs, Bot.combat.engagedAt, Bot.combat.skipRoom = {}, 0, nil
+  Bot.groupZone = nil
+  sent = {}
+end
+
+setup_entry_retry()
 check(fireTrigger(Bot.triggers.zoneAlready,
   { "Для вас уже создан активный экземпляр зоны 'Преисподняя'.", "'Преисподняя'" }),
   "экземпляр есть: триггер поставлен")
-check(sent[#sent] == "гг !обл удалить портал",
-  "экземпляр есть: удаляем без сложности (получено " .. tostring(sent[#sent]) .. ")")
-check(Bot.state == "entry" and Bot.entryRetry and Bot.entryRetry.phase == "delete",
-  "экземпляр есть: проход не начат, ждём повторного создания")
-check(Bot.entryDeadline > Bot.now() + Bot.config.entryWait,
-  "экземпляр есть: таймаут прохода продлён на удаление")
+check(#sent == 0 and Bot.entryRetry and Bot.entryRetry.phase == "wait_delete",
+  "экземпляр есть: удаление отложено, «обл удалить» сразу не шлём")
+check(Bot.state == "entry", "экземпляр есть: проход пока не начат")
+check(Bot.entryDeadline == Bot.now() + Bot.config.entryDeleteDelay +
+  Bot.config.entryDeleteWait + Bot.config.entryWait,
+  "экземпляр есть: таймаут прохода продлён на задержку, удаление и создание")
+
+-- ответы «уже создан» / «через N минут» во время задержки проход не начинают
+Bot.on_zone_already("Преисподняя")
+Bot.on_zone_cooldown("Преисподняя", "10 минут")
+check(Bot.state == "entry" and #sent == 0,
+  "экземпляр есть: во время задержки проход не начинаем")
+
+advance(Bot.config.entryDeleteDelay - 0.5)
+check(#sent == 0 and Bot.entryRetry and Bot.entryRetry.phase == "wait_delete",
+  "экземпляр есть: до конца задержки удаление не отправлено")
+advance(0.5)
+check(sent[#sent] == "гг !обл удалить портал" and
+  Bot.entryRetry and Bot.entryRetry.phase == "delete",
+  "экземпляр есть: после задержки удаляем без сложности (получено " ..
+  tostring(sent[#sent]) .. ")")
 
 -- ответы на удаление («уже создан», «через N минут») проход не начинают
 Bot.on_zone_already("Преисподняя")
@@ -987,7 +1023,7 @@ Bot.on_zone_cooldown("Преисподняя", "10 минут")
 check(Bot.state == "entry" and #sent == 1,
   "экземпляр есть: во время удаления проход не начинаем")
 
-advance(Bot.config.entryDeleteWait or 2)
+advance(Bot.config.entryDeleteWait)
 check(sent[#sent] == "гг !обл созда портал +3" and
   Bot.entryRetry and Bot.entryRetry.phase == "create",
   "экземпляр есть: после удаления создаём заново (получено " ..
@@ -996,6 +1032,60 @@ check(sent[#sent] == "гг !обл созда портал +3" and
 -- вторая попытка не удалась — проходим существующий
 Bot.on_zone_already("'Преисподняя'")
 check(Bot.state == "walk", "экземпляр есть: вторая неудача — начинаем проход")
+Bot.state, Bot.route, Bot.entry = "idle", nil, nil
+Bot.entryRetry, Bot.entryDone, Bot.entryDeadline = nil, false, 0
+
+-- согрупник создал ту же зону за время задержки — удаление отменяем
+setup_entry_retry()
+Bot.on_zone_already("'Преисподняя'")
+check(Bot.entryRetry and Bot.entryRetry.phase == "wait_delete",
+  "согрупник: удаление запланировано с задержкой")
+check(fireTrigger(Bot.triggers.zoneGroupSpawn,
+  { "Мряка создал экземпляр зоны 'Другая зона' (сложность +1).", "Мряка", "Другая зона" }),
+  "согрупник: триггер создания зоны поставлен")
+check(Bot.state == "entry" and Bot.entryRetry and
+  Bot.entryRetry.phase == "wait_delete",
+  "согрупник: другая зона удаление не отменяет")
+advance(Bot.config.entryDeleteDelay - 0.5)
+check(#sent == 0, "согрупник: за полсекунды до удаления команды ещё нет")
+fireTrigger(Bot.triggers.zoneGroupSpawn,
+  { "Мряка создал экземпляр зоны 'Преисподняя' (сложность +1).", "Мряка", "Преисподняя" })
+check(Bot.state == "walk" and Bot.entryRetry == nil and Bot.entryDeadline == 0,
+  "согрупник: его зона — удаление отменено, сразу идём в неё")
+check(not sent_has("обл удалить"),
+  "согрупник: «обл удалить» так и не отправлено")
+advance(Bot.config.entryDeleteDelay)
+check(not sent_has("обл удалить") and not sent_has("обл созда"),
+  "согрупник: отменённый таймер удаления не сработал")
+Bot.state, Bot.route, Bot.entry = "idle", nil, nil
+Bot.entryRetry, Bot.entryDone, Bot.entryDeadline = nil, false, 0
+
+-- согрупник создал зону до ответа «уже создан»: ответ тоже не запускает удаление
+setup_entry_retry()
+Bot.state = "walk"
+Bot.on_zone_group_spawn("Мряка", "Преисподняя")
+Bot.state = "entry"
+Bot.entryRetry, Bot.entryDeadline = nil, Bot.now() + 5
+sent = {}
+Bot.on_zone_already("'Преисподняя'")
+check(Bot.state == "walk" and not sent_has("обл удалить"),
+  "согрупник раньше ответа: «уже создан» не запускает удаление его зоны")
+Bot.state, Bot.route, Bot.entry = "idle", nil, nil
+Bot.entryRetry, Bot.entryDone, Bot.entryDeadline = nil, false, 0
+
+-- согрупник создал зону после удаления, пока ждём повторное «созда»
+setup_entry_retry()
+Bot.on_zone_already("'Преисподняя'")
+advance(Bot.config.entryDeleteDelay)
+check(sent[#sent] == "гг !обл удалить портал" and
+  Bot.entryRetry and Bot.entryRetry.phase == "delete",
+  "согрупник после удаления: удаление отправлено, ждём повторное создание")
+Bot.on_zone_group_spawn("Мряка", "Преисподняя")
+check(Bot.state == "walk" and Bot.entryRetry == nil,
+  "согрупник после удаления: повторное создание отменено, идём в его зону")
+advance(Bot.config.entryDeleteWait)
+check(not sent_has("обл созда"),
+  "согрупник после удаления: «обл созда» не отправлено")
 Bot.state, Bot.route, Bot.entry = "idle", nil, nil
 Bot.entryRetry, Bot.entryDone, Bot.entryDeadline = nil, false, 0
 
@@ -1008,10 +1098,7 @@ Bot.paused, Bot.battle = false, false
 Bot.mobs, Bot.combat.engagedAt, Bot.combat.skipRoom = {}, 0, nil
 sent = {}
 Bot.on_zone_already("'Преисподняя'")
-local delete_sent = false
-for _, cmd in ipairs(sent) do
-  if tostring(cmd):find("обл удалить", 1, true) then delete_sent = true end
-end
+local delete_sent = sent_has("обл удалить")
 check(Bot.state == "walk" and not delete_sent,
   "экземпляр есть: без entry.dir/via — сразу проход, без «удалить»")
 Bot.state, Bot.route, Bot.entry = "idle", nil, nil
