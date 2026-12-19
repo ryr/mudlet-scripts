@@ -38,6 +38,10 @@ end
 -- =====================================================================
 
 sowvar.char_name = sowvar.char_name or ""
+sowvar.leader_table = sowvar.leader_table or {}
+sowvar.assist_who = sowvar.assist_who or {}
+sowvar.target_table = sowvar.target_table or {}
+sowvar.auto_assist = sowvar.auto_assist or true
 
 -- класс персонажа и флаги классов: их выставляет триггер autoEnter/character
 -- по карте из .env (MUD_CHARS=Имя:класс), проверка идёт по sowvar.char_class
@@ -96,3 +100,58 @@ sowvar.status_reached = false
 
 cecho("<green>[sowvar]<reset> таблица и значения по умолчанию загружены.\n")
 
+local flags = {}
+if sowvar.is_mage       then flags[#flags+1] = "маг" end
+if sowvar.is_dk         then flags[#flags+1] = "дк" end
+if sowvar.is_necromancer then flags[#flags+1] = "некромант" end
+if sowvar.is_ranger     then flags[#flags+1] = "следопыт" end
+if sowvar.is_thief      then flags[#flags+1] = "вор" end
+if sowvar.is_warrior    then flags[#flags+1] = "воин" end
+if sowvar.is_barbarian  then flags[#flags+1] = "варвар" end
+if sowvar.is_paladin    then flags[#flags+1] = "паладин" end
+if sowvar.is_druid      then flags[#flags+1] = "друид" end
+if sowvar.is_healer     then flags[#flags+1] = "лекарь" end
+
+-- 4. Собираем имена из таблиц
+local function names(tbl)
+    local list = {}
+    for k, _ in pairs(tbl) do
+        list[#list+1] = tostring(k)
+    end
+    table.sort(list)
+    return list
+end
+
+local leaders = names(sowvar.leader_table)
+local assists = names(sowvar.assist_who)
+
+cecho("<green>[sow]<reset> Имя: " .. tostring(sowvar.char_name or "(не задано)") .. "\n")
+cecho("<green>[sow]<reset> Класс: " .. (sowvar.char_class ~= "" and sowvar.char_class or "(не определён)") .. "\n")
+if #flags > 0 then
+    cecho("<green>[sow]<reset> Флаги: " .. table.concat(flags, ", ") .. "\n")
+else
+    cecho("<green>[sow]<reset> <yellow>Флаги не установлены — класс не определён!\n")
+end
+cecho("<green>[sow]<reset> group_count: " .. tostring(sowvar.group_count) .. ", pet_count: " .. tostring(sowvar.pet_count) .. "\n")
+cecho("<green>[sow]<reset> auto_assist: " .. tostring(sowvar.auto_assist) .. "\n")
+
+if #leaders > 0 then
+    cecho("<green>[sow]<reset> Лидеры (" .. #leaders .. "): " .. table.concat(leaders, ", ") .. "\n")
+else
+    cecho("<green>[sow]<reset> Лидеры: (пусто)\n")
+end
+
+if #assists > 0 then
+    cecho("<green>[sow]<reset> Ассист (" .. #assists .. "): " .. table.concat(assists, ", ") .. "\n")
+else
+    cecho("<green>[sow]<reset> Ассист: (пусто)\n")
+end
+
+if sow.getAttack then
+    local ok, atk = pcall(sow.getAttack)
+    if ok then
+        cecho("<green>[sow]<reset> getAttack(): " .. (atk ~= "" and atk or "(пусто)") .. "\n")
+    else
+        cecho("<green>[sow]<reset> <yellow>getAttack() ошибка: " .. tostring(atk) .. "\n")
+    end
+end
