@@ -19,8 +19,9 @@ make import-zones     # зоны, записанные в игре (профил
 make uninstall-bot    # удалить пакет бота из профиля
 ```
 
-В пакет входят скрипты `botCore`, `botWalk`, `botCombat`, `botPanel`, `mapperEchoFix`
-и алиасы `.бот`, `.триг`, `.пауза`, `.ждать`. Маршруты (`zones/*.lua`) — данные профиля,
+В пакет входят скрипты `botCore`, `botWalk`, `botCombat`, `mapperEchoFix`
+и алиасы `.бот`, `.триг`, `.пауза`, `.ждать`. Плашка состояния (`botPanel`) вынесена
+в пакет `sowui` (см. `sowui/botPanel.lua`). Маршруты (`zones/*.lua`) — данные профиля,
 в пакет не попадают. Проверка после установки: `.бот ?` и `.бот инфо` (VNUM, комната,
 выходы).
 
@@ -85,7 +86,6 @@ make uninstall-bot    # удалить пакет бота из профиля
 | [botCore.lua](botCore.lua) | ядро: запись маршрута, правила зон, `.бот …`, MSDP и промпт, круг зон, статистика |
 | [botWalk.lua](botWalk.lua) | пошаговый проход: ack по VNUM, ресинк, recovery, двери |
 | [botCombat.lua](botCombat.lua) | бой по номеру существа, грейс до боевого промпта |
-| [botPanel.lua](botPanel.lua) | плашка состояния |
 | [mapperEchoFix.lua](mapperEchoFix.lua) | патч эха `generic_mapper` |
 | [aliases/](aliases/) | алиасы `.бот`, `.триг`, `.пауза`, `.ждать` |
 | [zones/](zones/) | записанные маршруты зон (данные профиля) |

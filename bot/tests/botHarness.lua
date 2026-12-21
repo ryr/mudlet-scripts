@@ -204,7 +204,7 @@ local base = BASE
 dofile(base .. "botCore.lua")
 dofile(base .. "botWalk.lua")
 dofile(base .. "botCombat.lua")
-dofile(base .. "botPanel.lua")
+dofile(base .. "../sowui/botPanel.lua")
 dofile(base .. "mapperEchoFix.lua")
 
 -- Старые тесты меняют комнату через msdp.ROOM, не присылая полный блок текста;
@@ -3981,6 +3981,12 @@ check(idle_panel:find("Башня магов", 1, true) ~= nil,
   "панель: вне прогона видно зону комнаты (получено: " .. idle_panel .. ")")
 check(idle_panel:find("VNUM: 100", 1, true) ~= nil,
   "панель: VNUM на месте при зоне вне прогона (получено: " .. idle_panel .. ")")
+local panel_left, panel_right = Bot.panel_split(Bot.panel_lines())
+check(#panel_left == 3 and #panel_right == 2,
+  "панель: строки делятся на блоки 3+2 (получено " .. #panel_left .. "+" .. #panel_right .. ")")
+check(table.concat(panel_left, "|"):find("VNUM: 100", 1, true) ~= nil and
+  table.concat(panel_right, "|"):find("N:", 1, true) ~= nil,
+  "панель: слева режим/зона/VNUM, справа выходы")
 
 local idle_key = Bot.panel_key()
 msdp.ROOM = { VNUM = 100, NAME = "Зал", AREA = "Кладбище", EXITS = {} }

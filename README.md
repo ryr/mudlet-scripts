@@ -1,9 +1,10 @@
 # mudlet-scripts
 
 Скрипты и бот автопрохождения зон для [Mudlet](https://www.mudlet.org/) — клиента для
-текстовых MUD. Написаны под русскоязычный MUD «Сфера Миров» и собираются в два пакета:
-`sow` (триггеры, алиасы, скрипты профиля) и `sowbot` (бот). Источник истины — этот
-репозиторий; всё, что стоит в клиенте, собирается из его файлов.
+текстовых MUD. Написаны под русскоязычный MUD «Сфера Миров» и собираются в три пакета:
+`sow` (триггеры, алиасы, скрипты профиля), `sowbot` (бот) и `sowui` (правая колонка:
+плашки, чат и карта). Источник истины — этот репозиторий; всё, что стоит в клиенте,
+собирается из его файлов.
 
 ## Установка
 
@@ -20,7 +21,7 @@ cp .env.example .env     # и заполнить MUD_ACCOUNT, MUD_PASSWORD, MUD_
 Дальше установка:
 
 ```sh
-make install                    # оба пакета и маршруты зон — в активный профиль
+make install                    # все три пакета и маршруты зон — в активный профиль
 make install PROFILE=sowmud.ru  # в конкретный профиль
 make dry-run                    # что будет сделано, без изменений
 make test                       # проверка логики (Mudlet не нужен)
@@ -28,8 +29,8 @@ make lua CMD='print(getProfileName())'   # Lua в живом профиле
 ```
 
 Все цели — `make help`. По отдельности: `make install-package` (пакет `sow`),
-`make install-bot` (пакет `sowbot` и зоны), снять — `make uninstall-package` /
-`make uninstall-bot`.
+`make install-bot` (пакет `sowbot` и зоны), `make install-ui` (пакет `sowui`), снять —
+`make uninstall-package` / `make uninstall-bot` / `make uninstall-ui`.
 
 Правки, сделанные в редакторе Mudlet у элементов пакета, при следующей установке
 перезаписываются: меняем файлы здесь и переустанавливаем.
@@ -42,7 +43,9 @@ make lua CMD='print(getProfileName())'   # Lua в живом профиле
 |---|---|
 | Анти-бот: узнаёт проверки на ботоводство и отвечает за игрока | [triggers/antiBot/core.lua](triggers/antiBot/core.lua) |
 | Карта по данным MSDP (`MudMapper`) | [scripts/mudMapper/core.lua](scripts/mudMapper/core.lua) |
-| Плашка `MAP: ON` / `MAP: OFF` | [scripts/mudMapper/label.lua](scripts/mudMapper/label.lua) |
+| Плашка `MAP: ON` / `MAP: OFF` | [sowui/mapperLabel.lua](sowui/mapperLabel.lua) |
+| Плашка `BOT: ON` / `BOT: OFF` | [sowui/autoAssistLabel.lua](sowui/autoAssistLabel.lua) |
+| Плашка состояния бота (`botPanel`) | [sowui/botPanel.lua](sowui/botPanel.lua) |
 | Переходы `муть` / `гмуть` по списку мест | [aliases/mudMapper/pathfinder.lua](aliases/mudMapper/pathfinder.lua) |
 | Пометка ловушки: `дт <направление>` | [aliases/mudMapper/dtAdd.lua](aliases/mudMapper/dtAdd.lua) |
 | Проверка экипировки сопартийцев | [scripts/groupEquipmentLook.lua](scripts/groupEquipmentLook.lua) |
@@ -51,6 +54,7 @@ make lua CMD='print(getProfileName())'   # Lua в живом профиле
 | Перевязь, когда HP ниже порога | [triggers/misc/rebind.lua](triggers/misc/rebind.lua) |
 | Статусная строка: бой, цель, деньги | [triggers/misc/prompt.lua](triggers/misc/prompt.lua) |
 | Автовход в игру и класс персонажа | [triggers/autoEnter/](triggers/autoEnter) |
+| Правая колонка: плашки, EMCO-чат и карта | [sowui/](sowui/) |
 | Бот автопрохождения зон | [bot/](bot/) — см. [bot/README.md](bot/README.md) |
 
 ## Алиасы
@@ -127,13 +131,15 @@ end)
 ```
 make package           # build/sow.mpackage — с scripts/, triggers/, aliases/
 make package-bot       # build/sowbot.mpackage — из bot/ и bot/aliases/
+make package-ui        # build/sowui.mpackage — из sowui/
 make install-package   # поставить пакет sow в профиль
 make install-bot       # поставить пакет sowbot и синхронизировать зоны
+make install-ui        # поставить пакет sowui в профиль
 make sync-zones        # только маршруты: bot/zones/ → профиль
 make import-zones      # зоны, записанные в игре: профиль → bot/zones/
 ```
 
-После установки в дереве Mudlet появляется папка `sow`. Маршруты зон — данные профиля:
+После установки в дереве Mudlet появляется папка `sow` (а также `sowbot` и `sowui`). Маршруты зон — данные профиля:
 `make sync-zones` обновляет их по дате изменения, старые версии складывает в `backup`.
 `make import-zones` — обратное: забирает зону, записанную в игре, из профиля в репозиторий
 (сверяет содержимое и дату, заменяемый файл складывает в `bot/zones/backup`).

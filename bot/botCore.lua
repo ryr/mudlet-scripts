@@ -14,7 +14,7 @@
 --
 -- Установка:
 --   * скрипты Mudlet (в таком порядке в дереве профиля):
---       BotCore (этот файл) → BotWalk → BotCombat → BotPanel
+--       BotCore (этот файл) → BotWalk → BotCombat; панель BotPanel — в sowui/botPanel.lua
 --   * алиасы: aliases/bot.lua (".бот ..."), aliases/botTrig.lua (".триг ..."),
 --     aliases/botWait.lua (".пауза ..."). Удар по номеру цели — режим бота, не алиас.
 --   * требуется скрипт scripts/mudMapper/core.lua (MudMapper + generic_mapper)

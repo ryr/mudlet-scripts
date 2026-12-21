@@ -1,6 +1,6 @@
--- name: label
--- group: mudMapper
--- order: 1
+-- name: mapperLabel
+-- group: (root)
+-- order: 4
 -- active: yes
 
 -- Создайте скрипт:
@@ -21,6 +21,12 @@
 -- Создаем плашку для маппинга (generic_mapper), справа от BOT.
 -- BOT-плашка занимает x = -540..-480, поэтому тут отступ ~15px.
 -- Плашка нужна только этому скрипту, поэтому держим её локально (в sowvar не кладём).
+sow = sow or {}
+sowvar = sowvar or {}
+-- При перезагрузке скрипта убираем старую плашку с тем же именем.
+local old_mapper = Geyser.windowList and Geyser.windowList["mapperLabel"]
+if old_mapper then pcall(function() old_mapper:delete() end) end
+
 local mapperLabel = Geyser.Label:new({
   name = "mapperLabel",
   x = "-620px",

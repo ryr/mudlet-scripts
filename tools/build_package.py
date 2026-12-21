@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Сборка Mudlet-пакета `sow` из каталогов профиля (scripts/, triggers/, aliases/).
+"""Сборка Mudlet-пакетов `sow`, `sowbot` и `sowui` из каталогов репозитория.
 
 Эти каталоги — **источник истины**: правки делаются в файлах, а пакет
 пересобирается и ставится в профиль (`make package` / `make install-package`).
+`--package sowbot` собирает бота из bot/, `--package sowui` — правую колонку UI
+из sowui/ (ей .env не нужен: секретов и плейсхолдеров в ней нет).
 Файл — обычный Lua с шапкой-комментарием:
 
     -- regex: ^...$
@@ -55,6 +57,13 @@ PACKAGES = {
         "first": None,
         "title": "Сфера Миров: бот автопрохождения зон",
         "description": "Бот автопрохождения зон: bot/. Собирается через make package-bot.",
+    },
+    "sowui": {
+        "roots": {"scripts": ("sowui", "**/*.lua")},
+        "first": None,
+        "title": "Сфера Миров: правая колонка UI",
+        "description": "Правая колонка профиля: плашки, EMCO-чат и карта: sowui/. "
+                       "Собирается через make package-ui.",
     },
 }
 
@@ -511,7 +520,7 @@ def config_lua(warnings):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Собрать Mudlet-пакет из каталогов репозитория")
     parser.add_argument("--package", default="sow", choices=sorted(PACKAGES),
-                        help="какой пакет собирать: sow (профиль) или sowbot (бот)")
+                        help="какой пакет собирать: sow (профиль), sowbot (бот) или sowui (UI)")
     parser.add_argument("--out", default=str(BUILD), help="каталог сборки (по умолчанию build/)")
     parser.add_argument("--kinds", default=None,
                         help="что включать в пакет (по умолчанию все типы пакета)")
@@ -535,12 +544,12 @@ def main(argv=None):
     warnings = []
     env_path = Path(args.env).expanduser()
     env = read_env(env_path)
-    if not env:
-        raise SystemExit("нет %s — скопируйте .env.example в .env и заполните: "
-                         "секреты и имена персонажей подставляются при сборке" % env_path)
     missing = set()
     entries = load_entries(kinds, warnings, substitutions(env), missing)
     if missing:
+        if not env:
+            raise SystemExit("нет %s — скопируйте .env.example в .env и заполните: "
+                             "секреты и имена персонажей подставляются при сборке" % env_path)
         raise SystemExit("в %s нет значений для: %s — пакет не собран (плейсхолдеры "
                          "попали бы в клиент)" %
                          (env_path.name, ", ".join(sorted(missing))))

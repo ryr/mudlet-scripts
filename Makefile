@@ -1,22 +1,25 @@
 # Makefile — mudlet-scripts
 # Обёртки над инструментами репозитория (python3 tools/*, python3 bot/tools/*):
-# установка двух Mudlet-пакетов, синхронизация зон и проверки без клиента.
+# установка трех Mudlet-пакетов, синхронизация зон и проверки без клиента.
 
 # Установка (нужен открытый профиль Mudlet с AI-доступом/MCP + заполненный .env):
-#   make install                   # оба пакета и зоны — в активный профиль
+#   make install                   # все три пакета и зоны — в активный профиль
 #   make install PROFILE=sowmud.ru # в конкретный профиль
 #   make install-package           # только пакет sow (scripts/, triggers/, aliases/)
 #   make install-bot               # только пакет sowbot (bot/) + зоны bot/zones/
+#   make install-ui                # только пакет sowui (sowui/)
 #   make sync-zones                # только маршруты зон в профиль
 #   make import-zones              # зоны, записанные в игре: профиль -> bot/zones/
 #   make uninstall-package         # снять пакет sow
 #   make uninstall-bot             # снять пакет sowbot
+#   make uninstall-ui              # снять пакет sowui
 #   make dry-run                   # план: что будет собрано, синхронизировано и импортировано
 #
 # Сборка (без Mudlet):
 #   make package                   # build/sow.mpackage
 #   make package-vars              # он же + бутстрап таблицы sowvar (профиль без неё)
 #   make package-bot               # build/sowbot.mpackage
+#   make package-ui                # build/sowui.mpackage
 #
 # Проверка:
 #   make test                      # стенды botHarness / reconnectHarness / rebindHarness
@@ -25,8 +28,9 @@
 #   make list                      # что входит в пакеты
 #   make zones                     # список зон в bot/zones/
 #
-# Источник истины — файлы репозитория: scripts/, triggers/, aliases/ (пакет sow) и
-# bot/ (пакет sowbot). Правки в редакторе Mudlet при следующей установке перезаписываются.
+# Источник истины — файлы репозитория: scripts/, triggers/, aliases/ (пакет sow),
+# bot/ (пакет sowbot) и sowui/ (пакет sowui). Правки в редакторе Mudlet при
+# следующей установке перезаписываются.
 
 PROFILE ?=
 
@@ -38,25 +42,28 @@ PROFILE_ARG = $(if $(PROFILE),--profile $(PROFILE),)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help install install-bot dry-run test check lua list zones sync-zones import-zones package package-bot package-vars install-package uninstall-package uninstall-bot
+.PHONY: help install install-bot install-ui dry-run test check lua list zones sync-zones import-zones package package-bot package-ui package-vars install-package uninstall-package uninstall-bot uninstall-ui
 
 help:
 	@echo "mudlet-scripts — цели:"
 	@echo ""
 	@echo "  Установка (профиль Mudlet открыт, AI-доступ/MCP включён, .env заполнен):"
-	@echo "  make install [PROFILE=<имя>]   оба пакета и зоны (= install-bot + install-package)"
+	@echo "  make install [PROFILE=<имя>]   все три пакета и зоны (= install-bot + install-package + install-ui)"
 	@echo "  make install-package           пакет sow: собрать и поставить в профиль"
 	@echo "  make install-bot               пакет sowbot: собрать, поставить, синхронизировать зоны"
+	@echo "  make install-ui                пакет sowui: правая колонка (плашки, чат, карта)"
 	@echo "  make sync-zones                только маршруты bot/zones/ → профиль (по дате изменения)"
 	@echo "  make import-zones              зоны, записанные в игре: профиль → bot/zones/"
 	@echo "  make uninstall-package         удалить пакет sow из профиля"
 	@echo "  make uninstall-bot             удалить пакет sowbot из профиля"
+	@echo "  make uninstall-ui              удалить пакет sowui из профиля"
 	@echo "  make dry-run                   план: что будет собрано, синхронизировано и импортировано"
 	@echo ""
 	@echo "  Сборка (Mudlet не нужен):"
 	@echo "  make package                   build/sow.mpackage — scripts/, triggers/, aliases/"
 	@echo "  make package-vars              то же + бутстрап таблицы sowvar (для профиля без неё)"
 	@echo "  make package-bot               build/sowbot.mpackage — bot/, bot/aliases/"
+	@echo "  make package-ui                build/sowui.mpackage — sowui/"
 	@echo ""
 	@echo "  Проверка и диагностика:"
 	@echo "  make test                      стенды botHarness, reconnectHarness, rebindHarness (Lua, без Mudlet)"
@@ -69,17 +76,22 @@ help:
 	@echo ""
 	@echo "Профиль: PROFILE=$(PROFILE) (пусто = активный; пример: PROFILE=sowmud.ru)"
 
-install: install-bot install-package
+install: install-bot install-package install-ui
 
 # бот ставится пакетом; зоны (данные профиля) синхронизируются отдельно
 install-bot: package-bot
 	python3 tools/install_package.py --package sowbot $(PROFILE_ARG)
 	$(SYNC_ZONES) $(PROFILE_ARG)
 
+# правая колонка UI (плашки, EMCO-чат, карта) — отдельный пакет
+install-ui: package-ui
+	python3 tools/install_package.py --package sowui $(PROFILE_ARG)
+
 dry-run:
 	python3 tools/build_package.py --dry-run
 	python3 tools/build_package.py --with-vars --dry-run
 	python3 tools/build_package.py --package sowbot --dry-run
+	python3 tools/build_package.py --package sowui --dry-run
 	$(SYNC_ZONES) --dry-run $(PROFILE_ARG)
 	$(IMPORT_ZONES) --dry-run $(PROFILE_ARG)
 
@@ -93,16 +105,20 @@ import-zones:
 uninstall-bot:
 	python3 tools/install_package.py --package sowbot --uninstall $(PROFILE_ARG)
 
+uninstall-ui:
+	python3 tools/install_package.py --package sowui --uninstall $(PROFILE_ARG)
+
 test:
 	lua bot/tests/botHarness.lua
 	lua tests/reconnectHarness.lua
 	lua tests/rebindHarness.lua
 
-# Всё, что можно проверить без Mudlet: логика бота и шапки обоих пакетов.
+# Всё, что можно проверить без Mudlet: логика бота и шапки всех пакетов.
 check: test
 	python3 tools/build_package.py --dry-run
 	python3 tools/build_package.py --with-vars --dry-run
 	python3 tools/build_package.py --package sowbot --dry-run
+	python3 tools/build_package.py --package sowui --dry-run
 
 lua:
 	$(MCP) $(PROFILE_ARG) $(CMD)
@@ -116,6 +132,9 @@ package:
 package-bot:
 	python3 tools/build_package.py --package sowbot
 
+package-ui:
+	python3 tools/build_package.py --package sowui
+
 package-vars:
 	python3 tools/build_package.py --with-vars
 
@@ -127,10 +146,14 @@ uninstall-package:
 
 list:
 	@echo "Бот (пакет sowbot, make install-bot):"
-	@ls -1 bot/botCore.lua bot/botWalk.lua bot/botCombat.lua bot/botPanel.lua bot/mapperEchoFix.lua bot/aliases/*.lua bot/zones/*.lua
+	@ls -1 bot/botCore.lua bot/botWalk.lua bot/botCombat.lua bot/mapperEchoFix.lua bot/aliases/*.lua bot/zones/*.lua
 	@echo ""
 	@echo "Скрипты, триггеры и алиасы (источник истины, ставятся пакетом):"
 	@echo "  scripts/   $(shell find scripts -name '*.lua' | wc -l | tr -d ' ') файлов"
 	@echo "  triggers/  $(shell find triggers -name '*.lua' | wc -l | tr -d ' ') файлов"
 	@echo "  aliases/   $(shell find aliases -name '*.lua' | wc -l | tr -d ' ') файлов"
 	@echo "  пакет:     build/sow.mpackage (make package / make install-package)"
+	@echo ""
+	@echo "Правая колонка UI (пакет sowui, make install-ui):"
+	@ls -1 sowui/*.lua 2>/dev/null || true
+	@echo "  пакет:     build/sowui.mpackage (make package-ui / make install-ui)"

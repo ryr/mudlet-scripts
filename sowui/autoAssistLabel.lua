@@ -3,8 +3,15 @@
 -- order: 3
 -- active: yes
 
--- Инициализация переменной
-sowvar.auto_assist = sowvar.auto_assist or false
+-- Плашка BOT: ON/OFF (пакет sowui, отдельно от sow/sowbot).
+sow = sow or {}
+sowvar = sowvar or {}
+-- Инициализация переменной (дефолт совпадает с scripts/sow.lua)
+if sowvar.auto_assist == nil then sowvar.auto_assist = true end
+
+-- При перезагрузке скрипта убираем старую плашку с тем же именем.
+local old_assist = Geyser.windowList and Geyser.windowList["assistLabel"]
+if old_assist then pcall(function() old_assist:delete() end) end
 
 -- Создаем контейнер в правом верхнем углу (шириной 120px и высотой 30px)
 -- Отступ справа: "-200px" (минус означает отсчет от правой границы)

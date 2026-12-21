@@ -16,7 +16,6 @@
 | [botCore.lua](botCore.lua) | Ядро: запись маршрута, правила зон (all/list, kill/aggro/noattack), `.бот ...`, MSDP/промпт, круг зон, статистика |
 | [botWalk.lua](botWalk.lua) | Пошаговый проход: ход → ack по VNUM, ресинк, recovery, двери |
 | [botCombat.lua](botCombat.lua) | Бой по номеру существа (удар профиля), грейс до боевого промпта, лимит попыток |
-| [botPanel.lua](botPanel.lua) | Плашка состояния бота |
 | [mapperEchoFix.lua](mapperEchoFix.lua) | Скрипт `MapperEchoFix`: убирает `getCurrentLine()` из `generic_mapper` (`map.echo`/`map.echon`), сохраняя гейт `map debug` |
 | [zones/](zones/) | Записанные маршруты зон (`<зона>.lua`); ставятся в профиль при установке |
 | [aliases/bot.lua](aliases/bot.lua) | Алиас `.бот ...` |
@@ -32,7 +31,7 @@
 
 Модель маршрута: каждый ход помнит ожидаемый VNUM (`msdp.ROOM.VNUM`), поэтому один ход — одна команда и подтверждение комнатой. Если VNUM не совпал (телепорт, сбили с ног), включается recovery: сначала мягкий ресинк по маршруту, затем путь из `generic_mapper` (`getPath`), и всё это тем же пошаговым циклом с добиванием мобов. Закрытая дверь — отдельный случай: бот просто повторяет шаг, дверь открывает профильный триггер.
 
-Состав: `botCore.lua` (ядро, команды, MSDP/промпт, круг зон, статистика), `botWalk.lua` (шаги, ресинк, recovery, двери), `botCombat.lua` (бой по номеру: удар профиля), `botPanel.lua` (плашка), `mapperEchoFix.lua` (патч эха `generic_mapper`), алиасы `aliases/bot.lua`, `aliases/botTrig.lua`, `aliases/botWait.lua`, `aliases/botWaitFor.lua`. Удар по номеру цели делает сам бот, а не алиас профиля.
+Состав: `botCore.lua` (ядро, команды, MSDP/промпт, круг зон, статистика), `botWalk.lua` (шаги, ресинк, recovery, двери), `botCombat.lua` (бой по номеру: удар профиля), `mapperEchoFix.lua` (патч эха `generic_mapper`), алиасы `aliases/bot.lua`, `aliases/botTrig.lua`, `aliases/botWait.lua`, `aliases/botWaitFor.lua`. Плашка состояния (`botPanel`) и плашки `assistLabel`/`mapperLabel` — в отдельном пакете `sowui`. Удар по номеру цели делает сам бот, а не алиас профиля.
 
 ## Установка и что ставится
 

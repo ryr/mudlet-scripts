@@ -8,6 +8,7 @@
 Примеры:
     python3 tools/install_package.py                    # build/sow.mpackage
     python3 tools/install_package.py --package sowbot    # пакет бота
+    python3 tools/install_package.py --package sowui     # пакет правой колонки UI
     python3 tools/install_package.py --package sowbot --uninstall
     python3 tools/install_package.py --dry-run           # только проверить сборку
     python3 tools/install_package.py --profile sowmud.ru
@@ -105,7 +106,7 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(description="Установить/удалить Mudlet-пакет в профиле")
     parser.add_argument("--profile", help="имя профиля (по умолчанию активный)")
-    parser.add_argument("--package", default="sow", help="имя пакета: sow | sowbot")
+    parser.add_argument("--package", default="sow", help="имя пакета: sow | sowbot | sowui")
     parser.add_argument("--file", help="путь к .mpackage (по умолчанию build/<пакет>.mpackage)")
     parser.add_argument("--uninstall", action="store_true", help="удалить пакет из профиля")
     parser.add_argument("--dry-run", action="store_true", help="ничего не делать в клиенте")
@@ -130,7 +131,8 @@ def main(argv=None):
         if PACKAGE == "sow":
             package = pick_package(package, args.profile)
     if not package.is_file():
-        raise SystemExit("нет файла %s — сначала `make package` (sow) или `make package-bot`" % package)
+        raise SystemExit("нет файла %s — сначала `make package` (sow), `make package-bot` "
+                         "(sowbot) или `make package-ui` (sowui)" % package)
     print("пакет: %s (%d байт)" % (package, package.stat().st_size))
 
     code = ('local ok, msg = installPackage([[%s]])\n'

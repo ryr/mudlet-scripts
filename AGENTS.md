@@ -15,22 +15,24 @@
 |---|---|---|
 | `scripts/`, `triggers/`, `aliases/` | триггеры/алиасы/скрипты профиля, **источник истины** | `make package` → `make install-package` (пакет `sow`) |
 | `bot/*.lua`, `bot/aliases/` | бот автопрохождения зон (глобальная таблица `Bot`) | `make package-bot` → `make install-bot` (пакет `sowbot`) |
+| `sowui/*.lua` | правая колонка UI: плашки, EMCO-чат, карта (глобал `sowui`) | `make package-ui` → `make install-ui` (пакет `sowui`) |
 | `bot/zones/` | маршруты зон, данные профиля | `make sync-zones` (в профиль) / `make import-zones` (из профиля), по дате изменения |
 | `tools/` | `build_package.py` (сборка, бутстрап `sowvar`), `install_package.py` | — |
 | `bot/tools/` | `sync_zones.py` (зоны в профиль), `import_zones.py` (зоны из профиля), `mudlet_mcp.py` (CLI к MCP) | — |
 | `tests/`, `bot/tests/` | стенды без Mudlet | `make test` |
 | `docs/` | справочники (цвета Mudlet) | — |
-| `build/` | артефакты сборки (`sow.xml`, `sow.mpackage`, `sowbot.*`), в `.gitignore` | — |
+| `build/` | артефакты сборки (`sow.xml`, `sow.mpackage`, `sowbot.*`, `sowui.*`), в `.gitignore` | — |
 | `.env` | реальные секреты/персонажи (в `.gitignore`), шаблон — `.env.example` | подстановка при сборке |
 
 ## 2. Обязательный рабочий цикл
 
 ```sh
 # 1. правим файл в scripts/ triggers/ aliases/ (шапка + тело, см. §3)
-make check              # тесты + разбор шапок обоих пакетов (без Mudlet)
+make check              # тесты + разбор шапок всех пакетов (без Mudlet)
 make install-package    # пересборка пакета sowvar + переустановка в открытый профиль (MCP)
 # 2. проверяем в живом клиенте (см. §6) — тесты не ловят ошибки времени выполнения
 make install-bot        # только если менял bot/ (пакет sowbot + зоны)
+make install-ui         # только если менял sowui/ (пакет sowui; PROFILE=sowmud.ru)
 ```
 
 `make install` = `install-bot` + `install-package`. Профиль должен быть **открыт**
@@ -67,7 +69,7 @@ make install-bot        # только если менял bot/ (пакет sowb
 |---|---|---|
 | `sowvar` | **только данные**: числа, строки, булево, таблицы без функций (`sowvar.group_count`, `sowvar.assist_who`, `sowvar.equip_table`, настройки `sowvar.mapperWalkTimeout`) | **да** — группа `sowvar` в Variables |
 | `sow` | **только код**: функции (`function sow.sendClear()`, `sow.getAttack = function…`) и модули (`sow.module("MudMapper")`) | нет, живёт в памяти (`sow = sow or {}`) |
-| `local` в своём файле | то, что нужно **одному** скрипту: плашки Geyser (`assistLabel`, `mapperLabel`), вспомогательные функции | нет |
+| `local` в своём файле | то, что нужно **одному** скрипту: плашки Geyser (`assistLabel`, `mapperLabel` в `sowui/`), вспомогательные функции | нет |
 
 ```lua
 sowvar.group_count = 14                 -- данные: сохраняется и правится в Variables
@@ -98,7 +100,7 @@ Caster.rotator = sow.createRotator(…) -- объект, нужный неско
 - **новый модуль** — `local M = sow.module("МойМодуль")`; снаружи `sow.МойМодуль.метод(...)`;
 - **новый объект с методами** — нужен нескольким файлам: полем модуля
   (`Caster.rotator`, снаружи `sow.caster.rotator`); нужен одному скрипту — обычная
-  `local`-переменная (плашки `assistLabel`, `mapperLabel`);
+  `local`-переменная (плашки `assistLabel`, `mapperLabel` в `sowui/`);
 - **нельзя** переносить в `sowvar` и переименовывать `line`, `matches`, `multimatches`,
   `command` — это глобалы, которые Mudlet подставляет только на время вызова скрипта
   триггера/алиаса (`TLuaInterpreter::set_lua_string`); `sowvar.line` вернул бы мусор;
@@ -178,6 +180,9 @@ make lua CMD='print(saveProfile())'                    # сохранить пр
 - **новый модуль** — `local M = sow.module("M")` в файле-владельце, снаружи `sowvar.M.x`;
 - **правка бота** (`bot/*.lua`, `bot/aliases/*.lua`) — `make install-bot` (пакет `sowbot`
   + синхронизация зон); это же переподнимает `Bot` и перезапускает тик;
+- **правка UI** (`sowui/*.lua`) — `make install-ui` (пакет `sowui`: панели
+  `botPanel`, `autoAssistLabel`, `mapperLabel` и раскладка `uiLayout`); отдельно от `sow`
+  и `sowbot`, ждёт только EMCO-чат (`demonnic.container` из `EMCOChat`);
 - **новая зона бота** — `bot/zones/<имя>.lua` → `make install-bot` (зоны синхронизируются
   по дате изменения, старые бэкапятся);
 - **зону записали в игре** — `make import-zones` (`bot/tools/import_zones.py`): заберёт

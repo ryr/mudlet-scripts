@@ -4,6 +4,8 @@
 -- order: 24
 -- active: yes
 
+if not msdp then return end
+
 local room = msdp.ROOM
 
 local exits = ""

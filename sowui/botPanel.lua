@@ -1,6 +1,6 @@
 -- name: botPanel
 -- group: (root)
--- order: 4
+-- order: 2
 -- active: yes
 -- =====================================================================
 -- BotPanel — плашка состояния бота (Geyser)
@@ -11,8 +11,9 @@
 -- Обновляется из Bot.panelUpdate(), которую зовёт BotCore (раз в секунду
 -- и по событиям). Позиция настраивается в BotPanelConfig.
 --
--- Зависимости: BotCore. Плашку mapperLabel (MAP: ON/OFF) не перекрывает:
--- та занимает x = -465..-390, эта встаёт ниже.
+-- Размер 300×40 и две колонки: слева первые 3 строки (режим, зона, VNUM),
+-- справа оставшиеся (выходы; при паузе добавляется «.бот пауза 0»).
+-- Позиционирует плашку в правой колонке sowui/uiLayout.lua.
 -- =====================================================================
 
 Bot = Bot or {}
@@ -20,17 +21,64 @@ Bot = Bot or {}
 BotPanelConfig = BotPanelConfig or {
   x = "-625px",
   y = "44px",
-  width = "150px",
-  height = "72px",
+  width = "300px",
+  height = "40px",
 }
 
-botPanel = botPanel or Geyser.Label:new({
+-- миграция старой высоты по умолчанию (36/38) в уже загруженном профиле
+if BotPanelConfig.width == "300px" and
+   (BotPanelConfig.height == "36px" or BotPanelConfig.height == "38px") then
+  BotPanelConfig.height = "40px"
+end
+-- шрифт по умолчанию 9 (миграция старых 7/8)
+if tonumber(BotPanelConfig.fontSize) == 7 or tonumber(BotPanelConfig.fontSize) == 8 then
+  BotPanelConfig.fontSize = 9
+end
+BotPanelConfig.x = BotPanelConfig.x or "-625px"
+BotPanelConfig.y = BotPanelConfig.y or "44px"
+BotPanelConfig.width = BotPanelConfig.width or "300px"
+BotPanelConfig.height = BotPanelConfig.height or "40px"
+BotPanelConfig.fontSize = tonumber(BotPanelConfig.fontSize) or 9
+
+-- При перезагрузке скрипта пересоздаём плашку, чтобы не остались старые дети/размеры.
+if botPanel then
+  pcall(function() botPanel:delete() end)
+end
+
+botPanel = Geyser.Label:new({
   name = "botPanel",
   x = BotPanelConfig.x,
   y = BotPanelConfig.y,
   width = BotPanelConfig.width,
   height = BotPanelConfig.height,
 })
+
+local panelLeft = Geyser.Label:new({
+  name = "botPanelLeft",
+  x = 0,
+  y = 0,
+  width = "46%",
+  height = "100%",
+  fontSize = BotPanelConfig.fontSize,
+  fillBg = 0,
+}, botPanel)
+
+local panelRight = Geyser.Label:new({
+  name = "botPanelRight",
+  x = "46%",
+  y = 0,
+  width = "54%",
+  height = "100%",
+  fontSize = BotPanelConfig.fontSize,
+  fillBg = 0,
+}, botPanel)
+
+pcall(function()
+  panelLeft:setStyleSheet(
+    "background-color: transparent; border: 0px; border-radius: 0px; padding: 0px; margin: 0px;")
+  panelRight:setStyleSheet(
+    "background-color: transparent; border: 0px; border-radius: 0px; padding: 0px; margin: 0px;")
+end)
 
 local stateColors = {
   idle = "rgb(90, 90, 90)",
@@ -105,18 +153,31 @@ function Bot.panel_lines()
   return lines
 end
 
+-- делим строки на два блока: слева первые 3, справа остальные (обычно 2)
+function Bot.panel_split(lines)
+  lines = lines or Bot.panel_lines()
+  local left, right = {}, {}
+  for i = 1, math.min(3, #lines) do left[#left + 1] = lines[i] end
+  for i = 4, #lines do right[#right + 1] = lines[i] end
+  return left, right
+end
+
 function Bot.panelUpdate(force)
   if not botPanel then return end
   local key = Bot.panel_key()
   if not force and key == lastPanelKey then return end
   lastPanelKey = key
 
-  local body = table.concat(Bot.panel_lines(), "<br>")
-  botPanel:echo(body, "white", "c")
+  local left, right = Bot.panel_split(Bot.panel_lines())
+  if panelLeft then panelLeft:echo(table.concat(left, "<br>"), "white", "c") end
+  if panelRight then panelRight:echo(table.concat(right, "<br>"), "white", "c") end
+  pcall(function() botPanel:echo("") end)
   botPanel:setStyleSheet(string.format([[
     background-color: %s;
-    border: 2px solid rgba(0, 0, 0, 120);
-    border-radius: 5px;
+    border: 0px;
+    border-radius: 0px;
+    padding: 0px;
+    margin: 0px;
   ]], Bot.panel_color()))
 end
 
