@@ -596,6 +596,15 @@ Bot.command("круг", "+ z2 z3")
 check(#Bot.loop.list == 3 and Bot.loop.list[3] == "z3", "круг: зона добавлена")
 Bot.command("круг", "- z1")
 check(#Bot.loop.list == 2 and Bot.loop.list[1] == "z2", "круг: зона убрана")
+Bot.command("круг", "z1+1 z2+0 z3")
+check(#Bot.loop.list == 3 and Bot.loop.diff.z1 == 1 and Bot.loop.diff.z2 == 0 and
+  Bot.loop.diff.z3 == nil, "круг: сложности +N сохранены по зонам")
+Bot.command("круг", "+ z2+2 z4")
+check(#Bot.loop.list == 4 and Bot.loop.diff.z2 == 2 and Bot.loop.diff.z4 == nil,
+  "круг: добавление зоны с +N (существующая обновлена)")
+Bot.command("круг", "- z1+1")
+check(#Bot.loop.list == 3 and Bot.loop.diff.z1 == nil and Bot.loop.list[1] == "z2",
+  "круг: удаление зоны убирает и сложность")
 sent = {}
 Bot.instanceQuery = nil
 Bot.command("круг", "")
@@ -1190,6 +1199,96 @@ sent = {}
 Bot.on_zone_diff_refused(3, 10)
 check(#sent == 0, "сложность: вне entry не трогаем")
 Bot.entry, Bot.entryTryDiff, Bot.entryTried = nil, nil, nil
+
+-- ===== 23c. сложность на старте: зона+N (у каждой зоны своя) =====
+local function reset_diff_start_test()
+  Bot.state, Bot.zone, Bot.route, Bot.i = "idle", nil, nil, 0
+  Bot.queue, Bot.zoneDiff = {}, nil
+  Bot.requiresTried, Bot.depPending = {}, false
+  Bot.entry, Bot.entryDone, Bot.entryRetry, Bot.entryDeadline = nil, false, nil, 0
+  Bot.entryStartDiff, Bot.entryTryDiff, Bot.entryTried = nil, nil, nil
+  Bot.paused, Bot.battle = false, false
+  Bot.resume, Bot.lastFail = nil, ""
+  sent = {}
+end
+Bot.save_zone("cdiff1", {
+  entry = { vnum = "100", dir = "запад", maxdiff = 3, num = 1, title = "СД1" },
+  steps = { { dir = "юг", room = 101 } },
+})
+Bot.save_zone("cdiff2", {
+  entry = { vnum = "100", dir = "запад", maxdiff = 3, num = 2, title = "СД2" },
+  steps = { { dir = "юг", room = 102 } },
+})
+Bot.save_zone("cdiff3", {
+  entry = { vnum = "100", dir = "запад", maxdiff = 2, num = 3, title = "СД3" },
+  steps = { { dir = "юг", room = 103 } },
+})
+Bot.zones["cdiff1"], Bot.zones["cdiff2"], Bot.zones["cdiff3"] = nil, nil, nil
+msdp.ROOM = { VNUM = 100, NAME = "Старт", AREA = "Старт", EXITS = {} }
+Bot.on_msdp_room()
+
+reset_diff_start_test()
+Bot.command("старт", "cdiff1+1")
+check(Bot.zone == "cdiff1" and Bot.state == "entry" and
+  sent[#sent] == "гг !обл созда запад +1",
+  "старт+сложность: +1 указан явно (получено " .. tostring(sent[#sent]) .. ")")
+check(Bot.entryTryDiff == 1, "старт+сложность: попытка +1")
+sent = {}
+Bot.on_zone_diff_refused(1, 4)
+check(Bot.state == "idle" and #sent == 0 and
+  tostring(Bot.lastFail):find("сложность +1", 1, true) ~= nil,
+  "старт+сложность: явный +1 при отказе — стоп без перебора ниже")
+
+reset_diff_start_test()
+Bot.command("старт", "cdiff1+0")
+check(Bot.zone == "cdiff1" and Bot.state == "entry" and
+  sent[#sent] == "гг !обл созда запад",
+  "старт+сложность: +0 — обычная без +N (получено " .. tostring(sent[#sent]) .. ")")
+check(Bot.entryTryDiff == 0, "старт+сложность: попытка 0")
+
+reset_diff_start_test()
+Bot.command("старт", "cdiff1+1 cdiff2+0 cdiff3")
+check(Bot.zone == "cdiff1" and sent[#sent] == "гг !обл созда запад +1",
+  "старт+сложность: очередь — первая зона с +1")
+check(#Bot.queue == 2 and Bot.queue[1] == "cdiff2" and Bot.queue[2] == "cdiff3",
+  "старт+сложность: остальные зоны в очереди")
+Bot.next_zone()
+check(Bot.zone == "cdiff2" and sent[#sent] == "гг !обл созда запад",
+  "старт+сложность: вторая зона с +0 (получено " .. tostring(sent[#sent]) .. ")")
+Bot.next_zone()
+check(Bot.zone == "cdiff3" and sent[#sent] == "гг !обл созда запад +2",
+  "старт+сложность: третья без суффикса — перебор от maxdiff +2")
+
+Bot.save_zone("cdiffdep", {
+  entry = { vnum = "100", dir = "север", maxdiff = 3, num = 4, title = "СДДеп" },
+  steps = { { dir = "юг", room = 104 } },
+})
+Bot.save_zone("cdifftarget", {
+  entry = { vnum = "200", dir = "запад", maxdiff = 2, num = 5, title = "СДЦель" },
+  requires = { "cdiffdep" },
+  steps = { { dir = "юг", room = 105 } },
+})
+Bot.zones["cdiffdep"], Bot.zones["cdifftarget"] = nil, nil
+reset_diff_start_test()
+Bot.command("старт", "cdifftarget+1")
+check(Bot.zone == "cdiffdep" and sent[#sent] == "гг !обл созда север +3",
+  "старт+сложность: зависимость не получает чужой +1 (получено " ..
+  tostring(sent[#sent]) .. ")")
+check(Bot.queue[1] == "cdifftarget",
+  "старт+сложность: цель с +1 осталась в очереди")
+
+reset_diff_start_test()
+Bot.loop = { list = { "cdiff1" }, idx = 0, deleteAt = {}, diff = { cdiff1 = 1 } }
+Bot.circle_start("cdiff1")
+check(Bot.zone == "cdiff1" and sent[#sent] == "гг !обл созда запад +1",
+  "круг: сложность +1 применяется при старте зоны (получено " ..
+  tostring(sent[#sent]) .. ")")
+reset_diff_start_test()
+Bot.circle_start("cdiff1")
+check(Bot.zone == "cdiff1" and sent[#sent] == "гг !обл созда запад +1",
+  "круг: сложность +1 применяется повторно")
+Bot.loop = { list = {}, idx = 0, deleteAt = {}, diff = {} }
+reset_diff_start_test()
 
 -- ===== 7e. действия из маршрута — как ввод из командной строки =====
 expanded = {}
@@ -4654,9 +4753,11 @@ Bot.save_zone("circtarget", { requires = { "circbase" }, steps = { { dir = "юг
 Bot.zones["circbase"], Bot.zones["circtarget"] = nil, nil
 Bot.state = "walk"
 Bot.loop = { list = {}, idx = 0, deleteAt = {} }
-Bot.command("круг", "circtarget")
+Bot.command("круг", "circtarget+1")
 check(#Bot.loop.list == 2 and Bot.loop.list[1] == "circbase" and
   Bot.loop.list[2] == "circtarget", "круг: зависимости развёрнуты")
+check(Bot.loop.diff.circtarget == 1 and Bot.loop.diff.circbase == nil,
+  "круг: +N только у цели, зависимость без чужой сложности")
 Bot.command("круг", "стоп")
 
 -- .бот запись вход + портал

@@ -3125,14 +3125,42 @@ Bot.requiresTried = Bot.requiresTried or {}  -- защита от повторн
 Bot.depPending = Bot.depPending or false     -- в очереди цепочка зависимостей
 Bot.resume = Bot.resume or nil      -- точка остановки: { zone, entry, i } для .бот продолжить
 Bot.entryTarget = Bot.entryTarget or nil
-Bot.loop = Bot.loop or { list = {}, idx = 0, deleteAt = {} }
+Bot.loop = Bot.loop or { list = {}, idx = 0, deleteAt = {}, diff = {} }
 Bot.loop.deleteAt = Bot.loop.deleteAt or {}
+Bot.loop.diff = Bot.loop.diff or {}
 Bot.circleDelete = nil
 
 function Bot.copy_list(t)
   local r = {}
   for i = 1, #t do r[i] = t[i] end
   return r
+end
+
+-- «зона+N»: явная сложность на старте (без пробела); «зона» без суффикса — авто-перебор
+local function parse_start_token(tok)
+  tok = tostring(tok or "")
+  local zone, diff = tok:match("^(.-)%+(%d+)$")
+  if zone and zone ~= "" then return zone, tonumber(diff) end
+  return tok, nil
+end
+
+local function push_zone_diff(zone, diff)
+  Bot.zoneDiff = Bot.zoneDiff or {}
+  local list = Bot.zoneDiff[zone]
+  if not list then
+    list = {}
+    Bot.zoneDiff[zone] = list
+  end
+  list[#list + 1] = { diff = diff }
+end
+
+local function take_zone_diff(zone)
+  local map = Bot.zoneDiff
+  local list = map and map[zone]
+  if not list or #list == 0 then return nil end
+  local entry = table.remove(list, 1)
+  if #list == 0 then map[zone] = nil end
+  return entry and entry.diff or nil
 end
 
 function Bot.start(names)
@@ -3142,17 +3170,37 @@ function Bot.start(names)
   end
   if type(names) == "string" then names = Bot.split(names) end
   if not names or #names == 0 then
-    Bot.warn("Укажите зону: <yellow>.бот старт «зона»")
+    Bot.warn("Укажите зону: <yellow>.бот старт «зона»[+сложность]")
+    return
+  end
+  local items = {}
+  for _, token in ipairs(names) do
+    local zone, diff = parse_start_token(token)
+    if zone ~= "" then
+      items[#items + 1] = { zone = zone, diff = diff }
+    end
+  end
+  if #items == 0 then
+    Bot.warn("Укажите зону: <yellow>.бот старт «зона»[+сложность]")
     return
   end
   if Bot.running() then
-    for _, zone in ipairs(names) do
-      Bot.queue[#Bot.queue + 1] = zone
-      Bot.echo("В очередь добавлена зона <cyan>" .. zone)
+    for _, item in ipairs(items) do
+      Bot.queue[#Bot.queue + 1] = item.zone
+      push_zone_diff(item.zone, item.diff)
+      local what = item.zone
+      if item.diff ~= nil then
+        what = what .. (item.diff == 0 and " (обычная)" or (" (+" .. tostring(item.diff) .. ")"))
+      end
+      Bot.echo("В очередь добавлена зона <cyan>" .. what)
     end
     return
   end
-  Bot.queue = Bot.copy_list(names)
+  Bot.queue, Bot.zoneDiff = {}, {}
+  for _, item in ipairs(items) do
+    Bot.queue[#Bot.queue + 1] = item.zone
+    push_zone_diff(item.zone, item.diff)
+  end
   Bot.resume = nil
   Bot.requiresTried = {}
   Bot.depPending = false
@@ -3160,6 +3208,7 @@ function Bot.start(names)
 end
 
 function Bot.begin_zone(name)
+  Bot.entryStartDiff = nil
   -- всегда читаем актуальный файл: зону могли поправить руками
   local data, err = Bot.reload_zone(name)
   if not data then
@@ -3205,6 +3254,7 @@ function Bot.begin_zone(name)
     return Bot.next_zone()
   end
   Bot.requiresTried[name] = nil
+  Bot.entryStartDiff = take_zone_diff(name)
   -- новый проход начинается без причины прошлой остановки (иначе она попадёт
   -- в stats.csv успешной зоны)
   Bot.lastFail = ""
@@ -3381,11 +3431,17 @@ function Bot.on_zone_diff_refused(refused, times)
   if Bot.entryTryDiff and tonumber(Bot.entryTryDiff) < current then
     current = tonumber(Bot.entryTryDiff)
   end
+  local current_label = (current == 0) and "обычная сложность"
+    or ("сложность +" .. tostring(current))
+  -- сложность была указана явно на старте (зона+N): ниже не перебираем
+  if Bot.entryStartDiff ~= nil then
+    return Bot.fail("не удалось создать область «" ..
+      tostring(e.title or e.num or "?") .. "»: " .. current_label .. " недоступна" ..
+      (times and (" (нужно " .. tostring(times) .. " раз выполнить задание)") or ""))
+  end
   Bot.entryTried = Bot.entryTried or {}
   local nextd = current - 1
   while nextd >= min and Bot.entryTried[nextd] do nextd = nextd - 1 end
-  local current_label = (current == 0) and "обычная сложность"
-    or ("сложность +" .. tostring(current))
   if nextd < min then
     return Bot.fail("не удалось создать область «" ..
       tostring(e.title or e.num or "?") .. "»: " .. current_label .. " недоступна" ..
@@ -3415,7 +3471,12 @@ function Bot.entry_begin()
     Bot.entryRetry = nil
     Bot.state = "entry"
     Bot.entryDeadline = Bot.now() + (Bot.config.entryWait or 5)
-    Bot.entryTryDiff = tonumber(e.maxdiff) or 1
+    local want = tonumber(Bot.entryStartDiff)
+    if want ~= nil then
+      Bot.entryTryDiff = want
+    else
+      Bot.entryTryDiff = tonumber(e.maxdiff) or 1
+    end
     Bot.entryTried = { [Bot.entryTryDiff] = true }
     local cmd = Bot.entry_command(e, Bot.entryTryDiff)
     if cmd then Bot.send(cmd) end
@@ -3490,6 +3551,7 @@ function Bot.stop(reason)
   Bot.entryDeadline = 0
   Bot.entryDone = false
   Bot.entryRetry = nil
+  Bot.entryStartDiff = nil
   Bot.transitReruns = nil
   Bot.transitRerunAt = nil
   Bot.transitBlock = nil
@@ -3817,7 +3879,15 @@ end
 
 function Bot.circle_start(zone)
   if Bot.state == "record" then return false end
-  Bot.echo("<green>Круг: иду <cyan>" .. tostring(zone))
+  local L = Bot.loop
+  local diff = L and L.diff and L.diff[zone]
+  local label = tostring(zone)
+  if diff ~= nil then
+    label = label .. (diff == 0 and "+0" or ("+" .. tostring(diff)))
+    -- разовая сложность для этого запуска (зависимости её не получат)
+    push_zone_diff(zone, diff)
+  end
+  Bot.echo("<green>Круг: иду <cyan>" .. label)
   Bot.begin_zone(zone)
   return true
 end
@@ -3939,7 +4009,12 @@ function Bot.circle_info()
     else
       status = "<yellow>активна"
     end
-    Bot.echo(string.format("<gray>%2d. <cyan>%-28s<reset> %s", i, zone, status))
+    local diff = Bot.loop.diff and Bot.loop.diff[zone]
+    local zname = tostring(zone)
+    if diff ~= nil then
+      zname = zname .. (diff == 0 and "+0" or ("+" .. tostring(diff)))
+    end
+    Bot.echo(string.format("<gray>%2d. <cyan>%-28s<reset> %s", i, zname, status))
   end
 end
 
@@ -3948,7 +4023,7 @@ end
 function Bot.help()
   Bot.echo("<green>[Бот v.1 — Mudlet]")
   Bot.echo("<gray>  .бот ?                        <reset>- эта справка")
-  Bot.echo("<gray>  .бот старт «зона» [зона2...] <reset>- идти зону (бег к входу + «!обл созда»)")
+  Bot.echo("<gray>  .бот старт «зона»[+N] [зона2[+N]…] <reset>- идти зону (без +N — перебор от maxdiff)")
   Bot.echo("<gray>  .бот стоп                     <reset>- остановить бота")
   Bot.echo("<gray>  .бот продолжить                <reset>- продолжить с сохранённого шага")
   Bot.echo("<gray>  .бот пауза 0|1                <reset>- снять/поставить паузу")
@@ -3956,8 +4031,8 @@ function Bot.help()
   Bot.echo("<gray>  .бот запись стоп              <reset>- сохранить маршрут(ы) в файл")
   Bot.echo("<gray>  .бот запись сброс             <reset>- выбросить запись")
   Bot.echo("<gray>  .бот запись вход [+ «напр|портал» «слож»] <reset>- вход: клетка/направление/портал/сложность")
-  Bot.echo("<gray>  .бот круг «зона1» ...        <reset>- задать список и ходить, пропуская кулдауны")
-  Bot.echo("<gray>  .бот круг + «зона» ...       <reset>- добавить зону в круг")
+  Bot.echo("<gray>  .бот круг «зона»[+N] ...    <reset>- задать список и ходить, пропуская кулдауны")
+  Bot.echo("<gray>  .бот круг + «зона»[+N] ...   <reset>- добавить зону в круг")
   Bot.echo("<gray>  .бот круг - «зона» ...       <reset>- убрать зону из круга")
   Bot.echo("<gray>  .бот круг                     <reset>- статус круга (из «обл»)")
   Bot.echo("<gray>  .бот круг стоп                <reset>- остановить круг")
@@ -4835,13 +4910,15 @@ function Bot.command(cmd, arg)
       Bot.warn("Идёт запись — сначала <yellow>.бот запись стоп")
       return
     end
-    local L = Bot.loop or { list = {}, idx = 0, deleteAt = {} }
+    local L = Bot.loop or { list = {}, idx = 0, deleteAt = {}, diff = {} }
     Bot.loop = L
     L.deleteAt = L.deleteAt or {}
+    L.diff = L.diff or {}
     if args[1] == "стоп" then
       L.list = {}
       L.idx = 0
       L.deleteAt = {}
+      L.diff = {}
       Bot.circleDelete = nil
       Bot.echo("<green>Круг остановлен")
       return
@@ -4869,8 +4946,17 @@ function Bot.command(cmd, arg)
       return
     end
 
+    local tokens, wanted = {}, {}
+    for _, tok in ipairs(args) do
+      local zone, diff = parse_start_token(tok)
+      if zone ~= "" then
+        tokens[#tokens + 1] = zone
+        if diff ~= nil then wanted[zone] = diff end
+      end
+    end
+
     if mode == "add" then
-      local expanded, exp_err = Bot.expand_requirements(args)
+      local expanded, exp_err = Bot.expand_requirements(tokens)
       if not expanded then
         Bot.warn("<orange>Круг не изменён: " .. tostring(exp_err))
         return
@@ -4881,13 +4967,17 @@ function Bot.command(cmd, arg)
         if not have[zone] then
           L.list[#L.list + 1] = zone
           have[zone] = true
+          L.diff[zone] = wanted[zone]
+        elseif wanted[zone] ~= nil then
+          L.diff[zone] = wanted[zone]
         end
       end
     elseif mode == "del" then
       local drop = {}
-      for _, zone in ipairs(args) do
+      for _, zone in ipairs(tokens) do
         drop[zone] = true
         L.deleteAt[zone] = nil
+        L.diff[zone] = nil
       end
       local keep = {}
       for _, zone in ipairs(L.list) do
@@ -4896,7 +4986,7 @@ function Bot.command(cmd, arg)
       L.list = keep
       if L.idx > #L.list then L.idx = 0 end
     else
-      local expanded, exp_err = Bot.expand_requirements(args)
+      local expanded, exp_err = Bot.expand_requirements(tokens)
       if not expanded then
         Bot.warn("<orange>Круг не изменён: " .. tostring(exp_err))
         return
@@ -4904,6 +4994,10 @@ function Bot.command(cmd, arg)
       L.list = Bot.copy_list(expanded)
       L.idx = 0
       L.deleteAt = {}
+      L.diff = {}
+      for _, zone in ipairs(expanded) do
+        if wanted[zone] ~= nil then L.diff[zone] = wanted[zone] end
+      end
       Bot.circleDelete = nil
     end
 
@@ -4912,7 +5006,13 @@ function Bot.command(cmd, arg)
       Bot.echo("<green>Круг пуст")
       return
     end
-    Bot.echo("<green>Круг зон: <cyan>" .. table.concat(L.list, ", "))
+    local labels = {}
+    for _, zone in ipairs(L.list) do
+      local d = L.diff[zone]
+      labels[#labels + 1] = tostring(zone) ..
+        (d ~= nil and (d == 0 and "+0" or ("+" .. tostring(d))) or "")
+    end
+    Bot.echo("<green>Круг зон: <cyan>" .. table.concat(labels, ", "))
     if not Bot.running() then return Bot.circle_step() end
     return
   end
