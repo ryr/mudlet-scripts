@@ -4781,6 +4781,31 @@ check(pfile and pfile.entry.via == "портал" and pfile.entry.maxdiff == 3 a
   #pfile.steps > 0 and pfile.steps[1].cmd == "войти" and
   tostring(pfile.steps[1].room) == "113150",
   "миграция: преисподняя с порталом и зависимостью")
+ku = dofile(BASE .. "zones/крепость_ужаса.lua")
+du = dofile(BASE .. "zones/подземелье_ужаса.lua")
+check(ku and ku.entry and ku.entry.num == 151 and ku.entry.maxdiff == 2 and
+  #ku.steps == 70 and tostring(ku.steps[#ku.steps].room) == "151021",
+  "миграция: крепость_ужаса заканчивается в 151021 (шагов " ..
+  tostring(ku and #ku.steps or "?") .. ")")
+check(not (function()
+  for _, st in ipairs(ku and ku.steps or {}) do
+    if st.cmd and tostring(st.cmd):find("!обл созда", 1, true) then return true end
+  end
+  return false
+end)(), "миграция: ручные «гг !обл созда» убраны из крепости")
+check(du and du.entry and du.entry.vnum == "151021" and du.entry.dir == "вниз" and
+  du.entry.maxdiff == 3 and du.entry.num == 152 and
+  du.entry.title == "Подземелье ужаса" and
+  du.requires and du.requires[1] == "крепость_ужаса",
+  "миграция: подземелье_ужаса — вход из 151021 вниз, maxdiff 3, requires крепость")
+check(du and #du.steps == 160 and du.steps[1].dir == "вниз" and
+  tostring(du.steps[1].room) == "152012" and
+  tostring(du.steps[#du.steps].room) == "122043",
+  "миграция: подземелье обходит 152, возвращается и добивает 151 до выхода")
+check(ku and ku.noattack and ku.noattack["151037"] and
+  du and du.noattack and du.noattack["151037"] and
+  du.kill and du.kill["Речной зверь"],
+  "миграция: правила noattack/kill сохранены в обоих файлах")
 
 -- read_zone читает реальные файлы
 local function copy_zone_file(name)
@@ -4793,7 +4818,10 @@ local function copy_zone_file(name)
 end
 copy_zone_file("кладба")
 copy_zone_file("преисподняя")
+copy_zone_file("крепость_ужаса")
+copy_zone_file("подземелье_ужаса")
 Bot.zones["кладба"], Bot.zones["преисподняя"] = nil, nil
+Bot.zones["крепость_ужаса"], Bot.zones["подземелье_ужаса"] = nil, nil
 local mk = Bot.read_zone("кладба")
 local mp = Bot.read_zone("преисподняя")
 check(mk and #mk.steps == #kfile.steps and mk.final_steps == nil,
@@ -4801,6 +4829,11 @@ check(mk and #mk.steps == #kfile.steps and mk.final_steps == nil,
 check(mp and mp.entry.via == "портал" and #mp.steps == #pfile.steps and
   mp.requires[1] == "кладба",
   "read_zone: преисподняя прочитана с via/requires")
+mku = Bot.read_zone("крепость_ужаса")
+mdu = Bot.read_zone("подземелье_ужаса")
+check(mku and #mku.steps == #ku.steps and mdu and #mdu.steps == #du.steps and
+  mdu.requires[1] == "крепость_ужаса",
+  "read_zone: крепость_ужаса и подземелье_ужаса прочитаны")
 
 -- реальный маршрут: на входе 113150 преисподняя создаёт область через портал
 Bot.state, Bot.zone, Bot.route, Bot.i = "idle", nil, nil, 0
