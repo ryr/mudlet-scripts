@@ -7,5 +7,5 @@
 echo(" ------------------ [ SOUL STEALER ]")
 demonnic.chat:append("Local")
 
-sow.sendWithClear("осуш освобождения", "аф", "пом")
-sow.disableClear()
+sow.sendWithClear("вст", "осуш освобождения", "аф", "пом")
+sow.disableClear(6)
