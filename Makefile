@@ -10,6 +10,8 @@
 #   make install-ui                # только пакет sowui (sowui/)
 #   make sync-zones                # только маршруты зон в профиль
 #   make import-zones              # зоны, записанные в игре: профиль -> bot/zones/
+#   make map-export                # карта Mudlet -> maps/<профиль>/<зона>.lua
+#   make map-import                # maps/<профиль>/<зона>.lua -> карта Mudlet
 #   make uninstall-package         # снять пакет sow
 #   make uninstall-bot             # снять пакет sowbot
 #   make uninstall-ui              # снять пакет sowui
@@ -36,13 +38,14 @@ PROFILE ?=
 
 SYNC_ZONES   := python3 bot/tools/sync_zones.py
 IMPORT_ZONES := python3 bot/tools/import_zones.py
+MAP_SYNC     := python3 tools/map_sync.py
 MCP          := python3 bot/tools/mudlet_mcp.py
 
 PROFILE_ARG = $(if $(PROFILE),--profile $(PROFILE),)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help install install-bot install-ui dry-run test check lua list zones sync-zones import-zones package package-bot package-ui package-vars install-package uninstall-package uninstall-bot uninstall-ui
+.PHONY: help install install-bot install-ui dry-run test check lua list zones sync-zones import-zones map-export map-import package package-bot package-ui package-vars install-package uninstall-package uninstall-bot uninstall-ui
 
 help:
 	@echo "mudlet-scripts — цели:"
@@ -54,6 +57,8 @@ help:
 	@echo "  make install-ui                пакет sowui: правая колонка (плашки, чат, карта)"
 	@echo "  make sync-zones                только маршруты bot/zones/ → профиль (по дате изменения)"
 	@echo "  make import-zones              зоны, записанные в игре: профиль → bot/zones/"
+	@echo "  make map-export                карта Mudlet → maps/<профиль>/<зона>.lua (по файлу на зону)"
+	@echo "  make map-import                maps/<профиль>/<зона>.lua → карта Mudlet (с бэкапом карты)"
 	@echo "  make uninstall-package         удалить пакет sow из профиля"
 	@echo "  make uninstall-bot             удалить пакет sowbot из профиля"
 	@echo "  make uninstall-ui              удалить пакет sowui из профиля"
@@ -94,6 +99,8 @@ dry-run:
 	python3 tools/build_package.py --package sowui --dry-run
 	$(SYNC_ZONES) --dry-run $(PROFILE_ARG)
 	$(IMPORT_ZONES) --dry-run $(PROFILE_ARG)
+	$(MAP_SYNC) export --dry-run $(PROFILE_ARG)
+	$(MAP_SYNC) import --dry-run $(PROFILE_ARG)
 
 sync-zones:
 	$(SYNC_ZONES) $(PROFILE_ARG)
@@ -101,6 +108,13 @@ sync-zones:
 # обратная сторона sync-zones: забрать записанные в игре зоны из профиля
 import-zones:
 	$(IMPORT_ZONES) $(PROFILE_ARG)
+
+# карта Mudlet (бинарный map.dat) — данные профиля, по файлу на каждую зону
+map-export:
+	$(MAP_SYNC) export $(PROFILE_ARG)
+
+map-import:
+	$(MAP_SYNC) import $(PROFILE_ARG)
 
 uninstall-bot:
 	python3 tools/install_package.py --package sowbot --uninstall $(PROFILE_ARG)
@@ -115,6 +129,7 @@ test:
 
 # Всё, что можно проверить без Mudlet: логика бота и шапки всех пакетов.
 check: test
+	python3 -m py_compile tools/map_sync.py
 	python3 tools/build_package.py --dry-run
 	python3 tools/build_package.py --with-vars --dry-run
 	python3 tools/build_package.py --package sowbot --dry-run
@@ -157,3 +172,6 @@ list:
 	@echo "Правая колонка UI (пакет sowui, make install-ui):"
 	@ls -1 sowui/*.lua 2>/dev/null || true
 	@echo "  пакет:     build/sowui.mpackage (make package-ui / make install-ui)"
+	@echo ""
+	@echo "Карты зон (данные профиля, make map-export / make map-import):"
+	@find maps -mindepth 2 -maxdepth 2 -name '*.lua' 2>/dev/null | sort | sed 's/^/  /'

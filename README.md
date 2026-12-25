@@ -137,12 +137,41 @@ make install-bot       # поставить пакет sowbot и синхрон�
 make install-ui        # поставить пакет sowui в профиль
 make sync-zones        # только маршруты: bot/zones/ → профиль
 make import-zones      # зоны, записанные в игре: профиль → bot/zones/
+make map-export        # карта Mudlet → maps/<профиль>/<зона>.lua
+make map-import        # maps/<профиль>/<зона>.lua → карта Mudlet
 ```
 
 После установки в дереве Mudlet появляется папка `sow` (а также `sowbot` и `sowui`). Маршруты зон — данные профиля:
 `make sync-zones` обновляет их по дате изменения, старые версии складывает в `backup`.
 `make import-zones` — обратное: забирает зону, записанную в игре, из профиля в репозиторий
 (сверяет содержимое и дату, заменяемый файл складывает в `bot/zones/backup`).
+
+## Карта по зонам
+
+Карта Mudlet (`map.dat` / `map/autosave.dat`) хранится в репозитории не одним файлом,
+а по файлу на каждую непустую область карты: `maps/<профиль>/<зона>.lua`.
+
+```sh
+make map-export PROFILE=sowmud.ru          # карта из Mudlet → maps/sowmud.ru/*.lua
+make map-import PROFILE=sowmud.ru          # maps/sowmud.ru/*.lua → карта Mudlet
+python3 tools/map_sync.py import --profile sowmud.ru --zone гален   # только одна зона
+python3 tools/map_sync.py export --profile sowmud.ru --dry-run      # план без изменений
+```
+
+- В файле зоны — читаемая Lua-таблица: имя и `areaID`, комнаты с исходными `roomID`
+  и VNUM-хэшем, координатами, `env`, символом, весом, скрытостью/замком, user data
+  (`portals`, `feature-*` и др.), обычными и special-выходами, заглушками, дверями,
+  замками и весами выходов. Благодаря сохранению `roomID` и VNUM-хэшей после импорта
+  бот и `MudMapper` продолжают находить комнаты по VNUM.
+- `map-export` выгружает все непустые области (кроме `Default Area -1`); файлы зон,
+  которых нет в карте, не удаляются, а изменённые старые версии уходят в
+  `maps/<профиль>/backup/`.
+- `map-import` обновляет/создаёт комнаты из файлов, **не удаляя** остальные области и
+  лишние комнаты; коллизии с комнатами других областей пропускаются с предупреждением.
+  Перед импортом сохраняется бэкап карты в `<профиль>/map_sync_backup/map-<дата>.dat`,
+  в конце карта пишется в `<профиль>/map/autosave.dat` и профиль сохраняется.
+- Настройки `generic_mapper` (`map downloads/configs.lua`, `map_save.dat`) в карту не
+  входят и этой синхронизацией не переносятся.
 
 ## Секреты и персонажи
 

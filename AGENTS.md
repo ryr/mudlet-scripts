@@ -17,7 +17,8 @@
 | `bot/*.lua`, `bot/aliases/` | бот автопрохождения зон (глобальная таблица `Bot`) | `make package-bot` → `make install-bot` (пакет `sowbot`) |
 | `sowui/*.lua` | правая колонка UI: плашки, EMCO-чат, карта (глобал `sowui`) | `make package-ui` → `make install-ui` (пакет `sowui`) |
 | `bot/zones/` | маршруты зон, данные профиля | `make sync-zones` (в профиль) / `make import-zones` (из профиля), по дате изменения |
-| `tools/` | `build_package.py` (сборка, бутстрап `sowvar`), `install_package.py` | — |
+| `maps/<профиль>/` | карта Mudlet по зонам: по файлу `<зона>.lua` на область карты | `make map-export` (из Mudlet) / `make map-import` (в Mudlet) |
+| `tools/` | `build_package.py` (сборка, бутстрап `sowvar`), `install_package.py`, `map_sync.py` (экспорт/импорт карт по зонам) | — |
 | `bot/tools/` | `sync_zones.py` (зоны в профиль), `import_zones.py` (зоны из профиля), `mudlet_mcp.py` (CLI к MCP) | — |
 | `tests/`, `bot/tests/` | стенды без Mudlet | `make test` |
 | `docs/` | справочники (цвета Mudlet) | — |
@@ -189,6 +190,15 @@ make lua CMD='print(saveProfile())'                    # сохранить пр
   `<профиль>/bot/zones/*.lua` в `bot/zones/` по содержимому и дате, заменяемый файл
   репозитория — в `bot/zones/backup/`; `--dry-run` — только план, `--force` — перезаписать
   более свежий файл репозитория;
+- **карта Mudlet (generic_mapper) — в репозиторий или обратно** — `make map-export` /
+  `make map-import` (`tools/map_sync.py`): по файлу на каждую непустую область карты в
+  `maps/<профиль>/<зона>.lua`. Экспорт сохраняет `roomID`, VNUM-хэши, выходы, special
+  exits, stubs, двери, user data, карту комнат и т. п.; импорт обновляет/создаёт комнаты
+  из файлов, не удаляя остальные области, перед изменениями кладёт бэкап карты в
+  `<профиль>/map_sync_backup/`, в конце сохраняет `map/autosave.dat` и профиль.
+  Настройки `generic_mapper` (`map downloads/configs.lua`, `map_save.dat`) не переносятся.
+  Одна зона: `python3 tools/map_sync.py import --profile sowmud.ru --zone гален`;
+  план: `--dry-run` у `export`/`import`;
 - **новый секрет/персонаж** — плейсхолдер в файле + значение в `.env`
   (шаблон в `.env.example`);
 - **разбор `attempt to index global 'X' (a nil value)`** — искать `"X."` в строковых
@@ -197,8 +207,9 @@ make lua CMD='print(saveProfile())'                    # сохранить пр
 
 ## 8. Чего делать нельзя
 
-- добавлять экспорт из Mudlet: репозиторий — единственный источник истины, а всё, что
-  клиент отдал бы обратно, всё равно перезаписывается установкой пакета;
+- добавлять экспорт **кода/пакетов** из Mudlet: репозиторий — единственный источник истины
+  для `scripts/`, `triggers/`, `aliases/`, `sowui/`, `bot/`; карты — данные профиля, их
+  переносят только `make map-export` / `make map-import` (`tools/map_sync.py`);
 - хранить функции/Geyser-объекты внутри сохраняемой части `sowvar`;
 - переименовывать Mudlet-глобалы `line`, `matches`, `multimatches`, `command`;
 - править `.env` так, чтобы он попал в git (он в `.gitignore`, секреты только там);
@@ -243,6 +254,7 @@ make lua CMD='print(saveProfile())'                    # сохранить пр
 - [docs/colors.md](docs/colors.md) — цвета в Mudlet (`cecho`, `decho`, `hecho`);
 - `Makefile` — все цели с комментариями (`make help`);
 - `tools/build_package.py` — формат шапки и сборка (в т. ч. бутстрап `sowvar`);
-- `tools/install_package.py`, `bot/tools/sync_zones.py`, `bot/tools/import_zones.py` —
-  установка пакетов, синхронизация и импорт зон.
+- `tools/install_package.py`, `tools/map_sync.py`, `bot/tools/sync_zones.py`,
+  `bot/tools/import_zones.py` — установка пакетов, карты по зонам, синхронизация и
+  импорт зон.
 
