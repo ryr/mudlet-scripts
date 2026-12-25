@@ -98,6 +98,9 @@ sowvar.is_spell_rotating = sowvar.is_spell_rotating or false
 -- признак окончания текстового блока (вывод статусной строки)
 sowvar.status_reached = false
 
+-- признак проверки на аффект "украсть душу"
+sowvar.check_soul_stealer = false
+
 cecho("<green>[sowvar]<reset> таблица и значения по умолчанию загружены.\n")
 
 local flags = {}

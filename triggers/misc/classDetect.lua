@@ -1,4 +1,4 @@
--- regex: ^Вы .+, (?<class>[А-Яа-я ]+) \d+ уровня\.
+-- regex: ^Вы .+, (?<class>[А-ЯЁа-яё ]+) \d+ уровня\.
 -- name: classDetect
 -- group: misc
 -- order: 28

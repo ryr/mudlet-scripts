@@ -28,4 +28,8 @@ if sowvar.item ~= "" then
   sowvar.item = ""
 end
 
+if sowvar.check_soul_stealer then
+  sowvar.check_soul_stealer = false
+end
+
 sowvar.money = matches.money

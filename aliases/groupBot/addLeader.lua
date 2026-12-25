@@ -1,4 +1,4 @@
--- regex: ^л\+\+ (?<char>[А-Яа-я]+)$
+-- regex: ^л\+\+ (?<char>[А-ЯЁа-яё]+)$
 -- name: addLeader
 -- group: groupBot
 -- order: 4

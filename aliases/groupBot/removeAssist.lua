@@ -1,4 +1,4 @@
--- regex: ^\-\- (?<char>[А-Яа-я]+)$
+-- regex: ^\-\- (?<char>[А-ЯЁа-яё]+)$
 -- name: removeAssist
 -- group: groupBot
 -- order: 3
