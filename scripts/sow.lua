@@ -38,6 +38,7 @@ end
 -- =====================================================================
 
 sowvar.char_name = sowvar.char_name or ""
+sowvar.clan_name = sowvar.clan_name or ""
 sowvar.leader_table = sowvar.leader_table or {}
 sowvar.assist_who = sowvar.assist_who or {}
 sowvar.target_table = sowvar.target_table or {}

@@ -31,6 +31,15 @@ local CFG = {
   panel_margin = 0,    -- без полей строки плашек внутри правой колонки
   panel_gap = 6,       -- зазор между botPanel и плашками
   labels_gap = 6,      -- зазор между mapperLabel и assistLabel
+  -- миникарта: плавает поверх основного вывода
+  minimap_x = 734,
+  minimap_y = 4,
+  minimap_w = 248,
+  minimap_content_h = 230,
+  minimap_header_h = 18, -- заголовок 16px + 2px зазор, как у Map
+  minimap_pad = 2,       -- padding контейнера, как у SowMapRight
+  minimap_bottom = 2,    -- рамка Adjustable.Container: 2px padding + 1px снизу
+  minimap_font_size = 15,
 }
 
 local function kill_handler(id)
@@ -45,8 +54,9 @@ sowui.resizeHandler = nil
 sowui.gen = (sowui.gen or 0) + 1
 local gen = sowui.gen
 sowui.applying = false
--- при перезагрузке скрипта контейнер карты пересоздаём заново (с актуальной плашкой)
+-- при перезагрузке скрипта контейнеры карты и миникарты пересоздаём заново
 sowui.mapContainer, sowui.mapWidget, sowui.mapHeader = nil, nil, nil
+sowui.minimapContainer, sowui.minimapHeader, sowui.minimapPane = nil, nil, nil
 
 local function warn_once(err)
   if sowui.warned then return end
@@ -113,6 +123,21 @@ local function place(w, M, right_offset, y, width, height)
   return ok
 end
 
+-- поставить окно по абсолютным координатам (без привязки к чату)
+local function place_at(w, x, y, width, height)
+  local ok = false
+  pcall(function()
+    local cx, cy = w:get_x(), w:get_y()
+    local cw, ch = w:get_width(), w:get_height()
+    local need_pos = math.abs(cx - x) > 0 or math.abs(cy - y) > 0
+    local need_size = math.abs(cw - width) > 0 or math.abs(ch - height) > 0
+    if need_pos then w:move(px(x), px(y)) end
+    if need_size then w:resize(px(width), px(height)) end
+    ok = true
+  end)
+  return ok
+end
+
 local function get_label(name)
   return Geyser and Geyser.windowList and Geyser.windowList[name] or nil
 end
@@ -170,6 +195,117 @@ local function apply_chat(M)
   return true
 end
 
+local function drop_minimap()
+  local MM = sowui.minimap
+  if MM and type(MM.detach) == "function" then
+    pcall(MM.detach)
+  end
+  local all = Adjustable and Adjustable.Container and Adjustable.Container.all or {}
+  local old = all["SowMiniMap"]
+  if old then
+    drop(old)
+    if Adjustable.Container.all["SowMiniMap"] == old then
+      Adjustable.Container.all["SowMiniMap"] = nil
+    end
+  else
+    local w = Geyser and Geyser.windowList and Geyser.windowList["SowMiniMap"]
+    if w then drop(w) end
+  end
+  sowui.minimapContainer, sowui.minimapHeader, sowui.minimapPane = nil, nil, nil
+end
+
+local function minimap_height()
+  return CFG.minimap_content_h + CFG.minimap_header_h + CFG.minimap_pad + CFG.minimap_bottom
+end
+
+local function ensure_minimap(M)
+  local MM = sowui.minimap
+  local c = sowui.minimapContainer
+  if c and not c.deleted and sowui.minimapPane and MM and MM.visible and MM.stage then
+    return place_at(c, CFG.minimap_x, CFG.minimap_y, CFG.minimap_w, minimap_height())
+  end
+
+  drop_minimap()
+  if not (Adjustable and Adjustable.Container and Geyser and Geyser.MiniConsole) then
+    return false
+  end
+
+  local total_h = minimap_height()
+  local x, y = CFG.minimap_x, CFG.minimap_y
+  local ok, res = pcall(function()
+    local cont = Adjustable.Container:new({
+      name = "SowMiniMap",
+      autoSave = false,
+      autoLoad = false,
+      padding = CFG.minimap_pad,
+      titleText = "MINI MAP",
+      x = px(x),
+      y = px(y),
+      width = px(CFG.minimap_w),
+      height = px(total_h),
+    })
+    -- намеренно не attachToBorder: окно плавает поверх основного вывода
+    pcall(function() cont:lockContainer("standard") end)
+
+    local header = Geyser.Label:new({
+      name = "SowMiniMapHeader",
+      x = 4, y = 0, width = "-4", height = 16,
+      fontSize = 10, color = "#17110D",
+    }, cont)
+    pcall(function() header:setBold(true) end)
+    pcall(function() header:echo("MINI MAP", "#E8842A", "b") end)
+    header:setStyleSheet([[
+  background-color: #17110D;
+  color: #E8842A;
+  letter-spacing: 2px;
+  qproperty-alignment: AlignLeft|AlignVCenter;
+]])
+    local pane = Geyser.Container:new({
+      name = "SowMiniMapPane",
+      x = 4, y = CFG.minimap_header_h, width = "-4", height = "-2",
+    }, cont)
+
+    local function make_console(name, hidden)
+      local mc = Geyser.MiniConsole:new({
+        name = name,
+        x = 0, y = 0, width = "100%", height = "100%",
+        fontSize = CFG.minimap_font_size,
+        wrapAt = 200,
+        scrolling = false,
+        scrollBar = false,
+        color = "#0f1115",
+        hidden = hidden,
+      }, pane)
+      if not mc then
+        error("не удалось создать MiniConsole " .. name)
+      end
+      pcall(function() mc:setFontSize(CFG.minimap_font_size) end)
+      for _, font in ipairs({"Ubuntu Mono", "DejaVu Sans Mono", "Liberation Mono"}) do
+        local okf, applied = pcall(function() return mc:setFont(font) end)
+        if okf and applied then break end
+      end
+      pcall(function() mc:setWrap(200) end)
+      pcall(function() mc:disableScrollBar() end)
+      pcall(function() mc:disableCommandLine() end)
+      return mc
+    end
+    local visible = make_console("SowMiniMapConsole", false)
+    local stage = make_console("SowMiniMapStage", true)
+    sowui.minimapContainer, sowui.minimapHeader, sowui.minimapPane = cont, header, pane
+    if MM and type(MM.attach) == "function" then
+      MM.attach(cont, header, pane, visible, stage)
+    end
+    return true
+  end)
+  if not ok or not res then
+    if not ok then warn_once(res) end
+    return false
+  end
+  pcall(function() sowui.minimapContainer:lockContainer("standard") end)
+  place_at(sowui.minimapContainer, x, y, CFG.minimap_w, total_h)
+  return true
+end
+
 local function ensure_map(M)
   local all = Adjustable and Adjustable.Container and Adjustable.Container.all or {}
   local c = sowui.mapContainer
@@ -213,15 +349,15 @@ local function ensure_map(M)
     local header = Geyser.Label:new({
       name = "SowMapRightHeader",
       x = 4, y = 0, width = "-8", height = 16,
-      fontSize = 10, color = "#0C0907",
+      fontSize = 10, color = "#17110D",
     }, cont)
     pcall(function() header:setBold(true) end)
     pcall(function() header:echo("MAP", "#E8842A", "b") end)
     header:setStyleSheet([[
-  background-color: #0C0907;
+  background-color: #17110D;
   color: #E8842A;
   letter-spacing: 2px;
-  qproperty-alignment: AlignLeft;
+  qproperty-alignment: AlignLeft|AlignVCenter;
 ]])
     local pane = Geyser.Container:new({
       name = "SowMapRightPane",
@@ -263,8 +399,9 @@ local function apply_all()
   local labelsOk = apply_labels(M)
   local chatOk = apply_chat(M)
   local mapOk = ensure_map(M)
+  local minimapOk = ensure_minimap(M)
   sync_main_wrap()
-  return labelsOk and chatOk and mapOk
+  return labelsOk and chatOk and mapOk and minimapOk
 end
 
 local function run_apply()

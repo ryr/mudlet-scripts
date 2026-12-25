@@ -24,7 +24,7 @@
 #   make package-ui                # build/sowui.mpackage
 #
 # Проверка:
-#   make test                      # стенды botHarness / reconnectHarness / rebindHarness
+#   make test                      # стенды botHarness / reconnectHarness / rebindHarness / minimapHarness
 #   make check                     # test + сборка всех вариантов пакетов в --dry-run
 #   make lua CMD='print(getProfileName())'   # Lua в живом профиле (MCP)
 #   make list                      # что входит в пакеты
@@ -71,7 +71,7 @@ help:
 	@echo "  make package-ui                build/sowui.mpackage — sowui/"
 	@echo ""
 	@echo "  Проверка и диагностика:"
-	@echo "  make test                      стенды botHarness, reconnectHarness, rebindHarness (Lua, без Mudlet)"
+	@echo "  make test                      стенды botHarness, reconnectHarness, rebindHarness, minimapHarness (Lua, без Mudlet)"
 	@echo "  make check                     test + сборка всех вариантов пакетов в --dry-run"
 	@echo "  make lua CMD='<код>'           выполнить Lua в живом профиле (MCP)"
 	@echo "  make list                      что входит в пакеты (файлы и счётчики)"
@@ -126,6 +126,7 @@ test:
 	lua bot/tests/botHarness.lua
 	lua tests/reconnectHarness.lua
 	lua tests/rebindHarness.lua
+	lua tests/minimapHarness.lua
 
 # Всё, что можно проверить без Mudlet: логика бота и шапки всех пакетов.
 check: test
@@ -170,7 +171,7 @@ list:
 	@echo "  пакет:     build/sow.mpackage (make package / make install-package)"
 	@echo ""
 	@echo "Правая колонка UI (пакет sowui, make install-ui):"
-	@ls -1 sowui/*.lua 2>/dev/null || true
+	@ls -1 sowui/*.lua sowui/triggers/*.lua 2>/dev/null || true
 	@echo "  пакет:     build/sowui.mpackage (make package-ui / make install-ui)"
 	@echo ""
 	@echo "Карты зон (данные профиля, make map-export / make map-import):"

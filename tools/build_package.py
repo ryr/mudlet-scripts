@@ -59,10 +59,11 @@ PACKAGES = {
         "description": "Бот автопрохождения зон: bot/. Собирается через make package-bot.",
     },
     "sowui": {
-        "roots": {"scripts": ("sowui", "**/*.lua")},
+        "roots": {"triggers": ("sowui/triggers", "**/*.lua"),
+                  "scripts": ("sowui", "*.lua")},
         "first": None,
         "title": "Сфера Миров: правая колонка UI",
-        "description": "Правая колонка профиля: плашки, EMCO-чат и карта: sowui/. "
+        "description": "Правая колонка профиля: плашки, EMCO-чат, карта и миникарта: sowui/. "
                        "Собирается через make package-ui.",
     },
 }
