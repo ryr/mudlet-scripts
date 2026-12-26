@@ -11,7 +11,7 @@ if matches.group == "Союзники" then
     group_color = "<aquamarine>"
 elseif matches.group == sowvar.clan_name then
     group = "Клан"
-    group_color = "<turquoise>"
+    group_color = "<deep_pink>"
 end
 
 local line = group_color .. "[" .. group .. "]<reset> <white>" .. matches.name .. ":<reset> " .. matches.msg .. "\n"

@@ -3144,6 +3144,20 @@ local function parse_start_token(tok)
   return tok, nil
 end
 
+-- общий разбор токенов зон для .бот старт и .бот круг:
+-- возвращает массив { zone, diff } и карту zone -> diff (только явные +N)
+local function parse_zone_tokens(tokens)
+  local items, wanted = {}, {}
+  for _, tok in ipairs(tokens or {}) do
+    local zone, diff = parse_start_token(tok)
+    if zone ~= "" then
+      items[#items + 1] = { zone = zone, diff = diff }
+      if diff ~= nil then wanted[zone] = diff end
+    end
+  end
+  return items, wanted
+end
+
 local function push_zone_diff(zone, diff)
   Bot.zoneDiff = Bot.zoneDiff or {}
   local list = Bot.zoneDiff[zone]
@@ -3173,13 +3187,7 @@ function Bot.start(names)
     Bot.warn("Укажите зону: <yellow>.бот старт «зона»[+сложность]")
     return
   end
-  local items = {}
-  for _, token in ipairs(names) do
-    local zone, diff = parse_start_token(token)
-    if zone ~= "" then
-      items[#items + 1] = { zone = zone, diff = diff }
-    end
-  end
+  local items = parse_zone_tokens(names)
   if #items == 0 then
     Bot.warn("Укажите зону: <yellow>.бот старт «зона»[+сложность]")
     return
@@ -4946,13 +4954,10 @@ function Bot.command(cmd, arg)
       return
     end
 
-    local tokens, wanted = {}, {}
-    for _, tok in ipairs(args) do
-      local zone, diff = parse_start_token(tok)
-      if zone ~= "" then
-        tokens[#tokens + 1] = zone
-        if diff ~= nil then wanted[zone] = diff end
-      end
+    local items, wanted = parse_zone_tokens(args)
+    local tokens = {}
+    for _, item in ipairs(items) do
+      tokens[#tokens + 1] = item.zone
     end
 
     if mode == "add" then

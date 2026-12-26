@@ -1,7 +1,7 @@
 -- Стенд: заглушки Mudlet API + прогон sowui/minimap.lua.
--- Нужен только Lua 5.1+ (проверяются захват, пустые строки-поля карты,
--- порог 5 строк самой карты и переключение скрытого/видимого MiniConsole,
--- а не GUI):
+-- Нужен только Lua 5.1+ (проверяются захват без удаления из основного окна,
+-- пустые строки-поля карты, порог 5 строк самой карты и переключение
+-- скрытого/видимого MiniConsole, а не GUI):
 --   lua tests/minimapHarness.lua
 -- Возвращает 0 при успехе; при ошибке печатает FAIL и выходит с кодом 1.
 
@@ -125,7 +125,7 @@ check(MM.block_len == 15 and MM.map_lines == 7,
   "15 строк блока: 7 строк карты и 8 пустых полей")
 check(#MM.visible.lines == 0, "до таймера видимая карта не обновляется")
 check(same_lines(MM.stage.lines, block1), "строки карты и пустые поля как есть в скрытом буфере")
-check(deleted_lines == 15, "15 строк блока удалены из основного окна")
+check(deleted_lines == 0, "15 строк блока остались в основном выводе игры")
 check(timers[next_timer_id - 1] ~= nil, "взведён таймер завершения блока")
 
 fire_timers()
@@ -165,11 +165,11 @@ check(same_lines(MM.visible.lines, block2) and not MM.visible.hidden,
 check(same_lines(MM.stage.lines, {}) and MM.stage.hidden,
   "прошлая карта ушла в скрытый буфер и очищена")
 
--- ===== 4. одиночная пустая строка вне карты скрывается и не затирает карту =====
+-- ===== 4. одиночная пустая строка вне карты не затирает карту =====
 local before = #MM.visible.lines
 local deleted_before = deleted_lines
 feed(MM, { BLANK })
-check(deleted_lines == deleted_before + 1, "одиночная пустая строка удалена из основного окна")
+check(deleted_lines == deleted_before, "одиночная пустая строка осталась в основном выводе игры")
 check(#MM.stage.lines == 1 and MM.map_lines == 0, "она попала в скрытый буфер и ждёт таймера")
 fire_timers()
 check(#MM.visible.lines == before and same_lines(MM.visible.lines, block2),
@@ -199,11 +199,27 @@ check(MM.block_len == 0 and same_lines(MM.visible.lines, block3) and not MM.visi
   "строка вне карты показала карту сразу, без таймера")
 check(#MM.stage.lines == 0 and MM.stage.hidden, "скрытый буфер очищен сразу")
 
--- ===== 6. без консолей строки всё равно удаляются из основного окна =====
+-- ===== 6. переменная remove_from_main: false — не удалять, true — удалять =====
+check(MM.remove_from_main == false, "по умолчанию строки карты из main не удаляются")
+MM.remove_from_main = true
+local del0 = deleted_lines
+feed(MM, { block1[5], BLANK })
+check(deleted_lines == del0 + 2, "remove_from_main=true удаляет строку карты и пустое поле")
+MM.remove_from_main = false
+del0 = deleted_lines
+feed(MM, { block1[5], BLANK })
+check(deleted_lines == del0, "remove_from_main=false оставляет строки в основном выводе")
+
+-- ===== 7. без консолей строки карты не удаляются при remove_from_main=false =====
 MM.detach()
 local del_before = deleted_lines
 feed(MM, { block1[5], BLANK })
-check(deleted_lines == del_before + 2, "без UI строки карты и пустые поля не остаются в основном окне")
+check(deleted_lines == del_before, "без UI строки карты остаются в основном выводе")
+
+-- при remove_from_main=true удаление работает и без консолей
+MM.remove_from_main = true
+feed(MM, { block1[5], BLANK })
+check(deleted_lines == del_before + 2, "без UI remove_from_main=true удаляет строки карты")
 
 if errors > 0 then
   io.write("FAILED: ", errors, "\n")

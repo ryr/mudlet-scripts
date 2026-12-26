@@ -10,7 +10,9 @@
 -- строк: пустые строки-поля из 29 пробелов + сама карта). Триггер
 -- sowui/triggers/minimap.lua перехватывает и такие строки, и пустые
 -- строки шириной 29 пробелов: копирует их как есть (с цветами и пустыми
--- строками) в скрытый MiniConsole и удаляет из основного окна. Блок
+-- строками) в скрытый MiniConsole. Удалять ли строки карты из основного
+-- вывода игры, задаёт переменная remove_from_main (true — удалять,
+-- false — оставлять). Блок
 -- завершается сразу на первой строке вне карты (триггер minimapEnd), а
 -- короткий таймер после последней 29-символьной строки — запасной вариант:
 -- если в нём не меньше 5 строк самой карты, он показывается в видимом
@@ -33,6 +35,7 @@ local MM = {
   pane = nil,
   visible = nil,
   stage = nil,
+  remove_from_main = old and old.remove_from_main or false, -- true: удалять строки карты из main
 }
 sowui.minimap = MM
 
@@ -119,21 +122,21 @@ local function append_current_line()
   return true
 end
 
--- Строка карты (29 символов, не пустая): скопировать как есть и убрать из
--- основного окна.
+-- Строка карты (29 символов, не пустая): скопировать как есть и, если
+-- remove_from_main, удалить из основного вывода игры.
 function MM.on_map_line()
   if append_current_line() then
     MM.map_lines = (MM.map_lines or 0) + 1
   end
-  pcall(deleteLine)
+  if MM.remove_from_main then pcall(deleteLine) end
   return true
 end
 
 -- Пустая строка карты (29 пробелов): это строка-поле внутри блока карты
 -- (сверху/снизу или между рядами). Копируем её на место, чтобы карта не
--- съезжала к верху, и убираем из основного окна.
+-- съезжала к верху; при remove_from_main удаляем из основного вывода.
 function MM.on_blank_line()
   append_current_line()
-  pcall(deleteLine)
+  if MM.remove_from_main then pcall(deleteLine) end
   return true
 end

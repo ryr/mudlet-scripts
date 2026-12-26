@@ -6,7 +6,7 @@
 -- active: yes
 
 -- Строки миникарты из игры («реж карт да»): 29 символов из MAPCH или
--- пустая строка из 29 пробелов. Захват и скрытие — в sowui/minimap.lua.
+-- пустая строка из 29 пробелов. Захват — в sowui/minimap.lua.
 local MM = sowui and sowui.minimap
 if not MM then return end
 local line = getCurrentLine() or ""
