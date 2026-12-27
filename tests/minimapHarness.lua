@@ -137,13 +137,28 @@ check(MM.visible.lines[1] == BLANK and MM.visible.lines[15] == BLANK,
 check(MM.stage.hidden and #MM.stage.lines == 0,
   "старый видимый буфер скрыт и очищен под следующий блок")
 
--- ===== 2. короткий блок (<5 строк самой карты) не затирает прошлую карту =====
-feed(MM, { BLANK, block1[5], block1[6], block1[7], block1[8], BLANK })
+-- ===== 2. короткий блок (<5 строк всего) не затирает прошлую карту =====
+feed(MM, { block1[5], block1[6], block1[7], block1[8] })
 fire_timers()
 check(same_lines(MM.visible.lines, block1) and not MM.visible.hidden,
-  "блок из 4 строк карты оставил прошлую карту")
+  "блок из 4 строк оставил прошлую карту")
 check(#MM.stage.lines == 0 and MM.stage.hidden,
   "короткий блок очищен, скрытый буфер пуст")
+
+-- ===== 2b. маленькая карта из 3 строк с пустыми полями (15 строк) показывается =====
+local small_block = {
+  BLANK, BLANK, BLANK, BLANK, BLANK, BLANK,
+  "            +--^+            ",
+  "            | @ |            ",
+  "            +---+            ",
+  BLANK, BLANK, BLANK, BLANK, BLANK, BLANK,
+}
+feed(MM, small_block)
+check(MM.block_len == 15 and MM.map_lines == 3,
+  "маленькая карта: 15 строк блока, 3 непустых строки")
+fire_timers()
+check(same_lines(MM.visible.lines, small_block) and not MM.visible.hidden,
+  "маленькая карта из 3 строк отрисована с пустыми полями")
 
 -- ===== 3. новый полный блок заменяет карту и начинается с чистого буфера =====
 local block2 = {
@@ -220,6 +235,22 @@ check(deleted_lines == del_before, "без UI строки карты остаю
 MM.remove_from_main = true
 feed(MM, { block1[5], BLANK })
 check(deleted_lines == del_before + 2, "без UI remove_from_main=true удаляет строки карты")
+
+-- ===== 8. перезагрузка скрипта в том же профиле =====
+MM.attach({}, {}, {}, visible, stage)
+feed(MM, { block1[5] })
+local gen_before, timer_before = MM.gen, MM.timer
+assert(loadfile(MODULE_PATH))()
+local MM2 = sowui.minimap
+check(MM2 and MM2.gen == gen_before + 1,
+  "перезагрузка: поколение модуля увеличено")
+check(MM2.timer == nil and timers[timer_before] == nil,
+  "перезагрузка: старый таймер снят")
+check(MM2.remove_from_main == true,
+  "перезагрузка: настройка remove_from_main сохранена")
+check(MM2.block_len == 0 and MM2.map_lines == 0 and
+  MM2.visible == nil and MM2.stage == nil,
+  "перезагрузка: транзиентное состояние и ссылки на окна сброшены")
 
 if errors > 0 then
   io.write("FAILED: ", errors, "\n")

@@ -1658,6 +1658,66 @@ Bot.noAttack = {}
 Bot.state, Bot.route = "idle", nil
 Bot.i = 0
 
+-- ===== 7n-1. отказ атаки при уже известном noattack (барьер) =====
+Bot.state = "walk"
+Bot.save_zone("noatkbarrier", {
+  mode = "all",
+  noattack_all = { ["Плотный магический барьер закрывает проход"] = true },
+  steps = { { dir = "юг", room = 410 } },
+})
+Bot.zones["noatkbarrier"] = nil
+Bot.load_zone("noatkbarrier")
+Bot.zone = "noatkbarrier"
+Bot.route = { steps = { { dir = "юг", room = 410 } } }
+Bot.i = 1
+Bot.expect, Bot.awaiting = nil, false
+Bot.paused, Bot.battle = false, false
+Bot.deadline, Bot.waitUntil = 0, 0
+Bot.lookPending = nil
+Bot.walk_repair = nil
+Bot.cast_reset()
+Bot.hp, Bot.hpMax, Bot.mv, Bot.mvMax = 1000, 1000, 1000, 1000
+Bot.config.restBelow, Bot.config.lowHpPercent = 0, 0
+msdp.ROOM = { VNUM = 410, NAME = "Стена", EXITS = {} }
+Bot.on_msdp_room()
+Bot.mobs = {
+  "Рыцарь Дол Амрота стоит тут.",
+  "Тяжеловооруженный воин-Нолдор стоит тут.",
+  "Плотный магический барьер закрывает проход на юг и запад.",
+}
+Bot.playerInRoom = false
+Bot.combat.room = "410"
+Bot.combat.attempts = 0
+Bot.combat.needRefresh = nil
+Bot.combat.lastCount = nil
+Bot.combat.refreshed = nil
+Bot.combat.skipRoom = nil
+Bot.combat.engagedAt = 0
+Bot.combat.attacked = nil
+Bot.noAttack = {}
+Bot.combat.on_room_block()
+sent = {}
+Bot.on_attack_refused()
+check(Bot.is_noattack("Плотный магический барьер закрывает проход на юг и запад.") == true,
+  "барьер: уже в noattack")
+check(Bot.is_noattack("Рыцарь Дол Амрота стоит тут.") == false and
+  Bot.is_noattack("Тяжеловооруженный воин-Нолдор стоит тут.") == false,
+  "барьер: отказ не добавил других мобов в noattack")
+check(Bot.noAttack["410"] == nil and #Bot.combat.mobs() == 2,
+  "барьер: цели комнаты не изменились")
+check((function()
+  local z = Bot.read_zone("noatkbarrier")
+  return z and z.noattack and z.noattack["410"] == nil
+end)(), "барьер: файл зоны не пополнился чужими noattack")
+check(#sent == 0, "барьер: отказ не запускает следующую атаку")
+Bot.mobs = {}
+Bot.noAttack = {}
+Bot.zone = nil
+Bot.zones["noatkbarrier"] = nil
+Bot.invalidate_rules("noatkbarrier")
+Bot.state, Bot.route = "idle", nil
+Bot.i = 0
+
 -- ===== 7l. свежий блок комнаты: не уходим и не бьём по старому списку =====
 Bot.state = "walk"
 Bot.zone = nil
@@ -3226,17 +3286,20 @@ check(Bot.recover.count == 0 and Bot.recover.fails == 0,
 check(#sent == 0, "замер: команда сразу не отправляется")
 
 Bot.walk.timeout()
-check(#sent == 0, "замер: повтор отложен, без recovery")
+check(sent[1] == "очистить" and #sent == 1,
+  "замер: перед повтором очередь снята «очистить»")
 check(Bot.state == "walk" and Bot.doorAttempts == 5,
   "замер: timeout не увеличил счётчик и не остановил бота")
 advance(0.2)
-check(sent[#sent] == "запад", "замер: ход повторён")
+check(sent[2] == "запад" and #sent == 2, "замер: ход повторён")
 check(Bot.doorAttempts == 5 and Bot.state == "walk",
   "замер: повтор не израсходовал лимит")
 
 Bot.walk.timeout()
+check(sent[3] == "очистить" and #sent == 3,
+  "замер: перед следующим повтором снова «очистить»")
 advance(0.2)
-check(sent[#sent] == "запад" and Bot.doorAttempts == 5,
+check(sent[4] == "запад" and Bot.doorAttempts == 5,
   "замер: повтор продолжается без счёта")
 
 -- освободились: смена комнаты снимает замер и обычные счётчики
@@ -3278,8 +3341,10 @@ Bot.walk_repair = { dirs = { "запад" }, target = "305", last = "запад"
 Bot.hold, Bot.holdWarned = true, true
 sent = {}
 Bot.walk.timeout()
+check(sent[1] == "очистить" and #sent == 1,
+  "замер: recovery перед повтором снимает очередь")
 advance(0.2)
-check(sent[#sent] == "запад" and Bot.doorAttempts == 5 and
+check(sent[2] == "запад" and #sent == 2 and Bot.doorAttempts == 5 and
   Bot.walk_repair ~= nil, "замер: recovery повторяет ход без счёта")
 
 Bot.walk_repair = nil
@@ -3405,6 +3470,121 @@ Bot.state, Bot.route, Bot.i = "idle", nil, 0
 Bot.expect, Bot.awaiting, Bot.deadline = nil, false, 0
 Bot.actAt, Bot.actFrom = 0, nil
 Bot.config.cmdRoomWait = 2.0
+
+-- ===== 31b2. таймаут хода: «очистить» перед повтором движения =====
+timers = {}
+sowvar.antiBotLastSent = 0
+sowvar.clearDisabledUntil = 0
+Bot.clearDisabledUntil = 0
+Bot.state, Bot.paused = "walk", false
+Bot.route = { steps = { { dir = "запад", room = 305 }, { dir = "юг", room = 306 } } }
+Bot.i, Bot.expect, Bot.awaiting = 1, "305", false
+Bot.deadline = NOW - 1
+Bot.walk_repair, Bot.hold, Bot.blind = nil, nil, false
+Bot.battle, Bot.mobs = false, {}
+Bot.doorAttempts = 0
+Bot.recover = { step = 0, count = 0, fails = 0 }
+Bot.cast_reset()
+Bot.config.clearOnMoveRetry = true
+Bot.config.doorRetryDelay = 0.4
+Bot.hp, Bot.hpMax = 1000, 1000
+Bot.config.restBelow, Bot.config.lowHpPercent = 0, 0
+msdp.ROOM = { VNUM = "304", NAME = "Паутина", EXITS = { w = 305 } }
+sent = {}
+Bot.walk.timeout()
+check(sent[1] == "очистить" and #sent == 1,
+  "таймаут: перед повтором движения очередь снята «очистить»")
+check(Bot.doorAttempts == 1 and Bot.state == "walk",
+  "таймаут: попытка повтора учтена один раз")
+advance(0.5)
+check(sent[2] == "запад" and Bot.expect == "305" and #sent == 2,
+  "таймаут: после «очистить» ход повторён (получено: " .. tostring(sent[2]) .. ")")
+
+-- если за время задержки пришёл ack и шаг сдвинулся, старый ход не повторяем
+timers = {}
+Bot.state, Bot.paused = "walk", false
+Bot.route = { steps = { { dir = "запад", room = 305 }, { dir = "юг", room = 306 } } }
+Bot.i, Bot.expect, Bot.awaiting, Bot.deadline = 1, "305", false, NOW - 1
+Bot.walk_repair, Bot.hold, Bot.blind = nil, nil, false
+Bot.battle, Bot.mobs = false, {}
+Bot.doorAttempts = 0
+Bot.recover = { step = 0, count = 0, fails = 0 }
+Bot.cast_reset()
+sent = {}
+Bot.walk.timeout()
+Bot.i, Bot.expect = 2, nil
+advance(0.5)
+check(sent[1] == "очистить" and #sent == 1,
+  "таймаут: поздний ack отменил повторную отправку хода")
+
+-- clearOnMoveRetry = false: старое поведение без «очистить»
+timers = {}
+Bot.state, Bot.paused = "walk", false
+Bot.route = { steps = { { dir = "запад", room = 305 } } }
+Bot.i, Bot.expect, Bot.awaiting, Bot.deadline = 1, "305", false, NOW - 1
+Bot.walk_repair, Bot.hold, Bot.blind = nil, nil, false
+Bot.battle, Bot.mobs = false, {}
+Bot.doorAttempts = 0
+Bot.recover = { step = 0, count = 0, fails = 0 }
+Bot.cast_reset()
+Bot.config.clearOnMoveRetry = false
+sent = {}
+Bot.walk.timeout()
+check(#sent == 0, "таймаут: clearOnMoveRetry=false не шлёт «очистить»")
+advance(0.5)
+check(sent[1] == "запад" and #sent == 1,
+  "таймаут: clearOnMoveRetry=false повторяет ход как раньше")
+Bot.config.clearOnMoveRetry = true
+
+-- очистка недоступна (disableClear): не повторяем вслепую, ждём
+timers = {}
+Bot.state, Bot.paused = "walk", false
+Bot.route = { steps = { { dir = "запад", room = 305 } } }
+Bot.i, Bot.expect, Bot.awaiting, Bot.deadline = 1, "305", false, NOW - 1
+Bot.walk_repair, Bot.hold, Bot.blind = nil, nil, false
+Bot.battle, Bot.mobs = false, {}
+Bot.doorAttempts = 0
+Bot.recover = { step = 0, count = 0, fails = 0 }
+Bot.cast_reset()
+sowvar.clearDisabledUntil = NOW + 2
+Bot.clearDisabledUntil = NOW + 2
+sent = {}
+Bot.walk.timeout()
+check(#sent == 0 and Bot.doorAttempts == 0,
+  "таймаут: без доступной очистки ход не повторяется вслепую")
+advance(0.5)
+check(#sent == 0 and Bot.doorAttempts == 0,
+  "таймаут: пока очистка недоступна, повтор отложен")
+advance(2.0)
+check(sent[1] == "очистить" and sent[2] == "запад" and Bot.doorAttempts == 1,
+  "таймаут: после включения очистки ход повторён один раз")
+sowvar.clearDisabledUntil = 0
+Bot.clearDisabledUntil = 0
+
+-- recovery по таймауту тоже снимает очередь перед повтором
+timers = {}
+Bot.state, Bot.paused = "walk", false
+Bot.route = { steps = { { dir = "запад", room = 305 } } }
+Bot.i, Bot.expect, Bot.awaiting, Bot.deadline = 1, nil, false, NOW + 3
+Bot.walk_repair = { dirs = {}, target = "305", last = "запад" }
+Bot.hold = nil
+Bot.doorAttempts = 0
+Bot.recover = { step = 0, count = 0, fails = 0 }
+Bot.cast_reset()
+Bot.room.vnum = "304"
+msdp.ROOM = { VNUM = "304", NAME = "Паутина", EXITS = {} }
+sent = {}
+Bot.walk.timeout()
+check(sent[1] == "очистить" and #sent == 1,
+  "recovery: перед повтором хода очередь снята «очистить»")
+check(Bot.walk_repair ~= nil and Bot.doorAttempts == 1,
+  "recovery: попытка повтора учтена")
+advance(0.5)
+check(sent[2] == "запад" and #sent == 2,
+  "recovery: после «очистить» ход повторён (получено: " .. tostring(sent[2]) .. ")")
+Bot.walk_repair = nil
+Bot.state, Bot.route, Bot.i = "idle", nil, 0
+Bot.expect, Bot.awaiting, Bot.deadline = nil, false, 0
 
 -- ===== 31c. рассинхрон карты: выравнивание и маршрут без recovery =====
 -- карта отстала, но комната с нашим VNUM на карте есть — ставим маркер
@@ -4867,6 +5047,84 @@ Bot.playerInRoom = false
 Bot.set_room_fight(false)
 sowvar.assist_who = nil
 sowvar.group_count, sowvar.pet_count = 1, 0
+
+-- ===== 32. ожидание подъёма монет после «Кучка монет лежит здесь.» =====
+timers = {}
+sowvar.antiBotLastSent = 0
+Bot.state, Bot.paused = "walk", false
+Bot.route = { steps = { { dir = "юг", room = 502 } } }
+Bot.i = 1
+Bot.expect, Bot.awaiting, Bot.deadline = nil, false, 0
+Bot.waitUntil, Bot.lookPending = 0, nil
+Bot.walk_repair, Bot.hold, Bot.blind = nil, nil, false
+Bot.battle, Bot.mobs = false, {}
+Bot.cast_reset()
+Bot.coinPending = nil
+Bot.config.coinPickupWait = 2.0
+Bot.room.vnum, msdp.ROOM = "501", { VNUM = "501", NAME = "Коридор", EXITS = {} }
+Bot.walk.roomWait = nil
+Bot.doorAttempts = 0
+Bot.recover = { step = 0, count = 0, fails = 0 }
+sent = {}
+Bot.on_text_line("Кучка монет лежит здесь.")
+check(Bot.coin_waiting() == true, "монеты: после строки о кучке ждём подтверждение подъёма")
+Bot.walk.pulse()
+check(#sent == 0, "монеты: пока ждём — ход не отправлен")
+check(Bot.clear_queue("тест") == false and #sent == 0,
+  "монеты: «очистить» не отменяет подъём монет")
+check((function()
+  local ok, why = Bot.run_action("взять мешок")
+  return ok == false and why == "deferred" and #sent == 0
+end)(), "монеты: действие отложено, пока ждём подъём")
+check(Bot.attack_do(1) == false and #sent == 0,
+  "монеты: атака с «очистить» не отправлена, пока ждём подъём")
+check(Bot.send("юг") == false and #sent == 0,
+  "монеты: прямые команды бота отложены, пока ждём подъём")
+Bot.walk.timeout()
+check(#sent == 0, "монеты: таймаут хода не шлёт повтор/«очистить» во время ожидания")
+Bot.on_text_line("Вы взяли кучку монет, там было 1793 монеты.")
+check(Bot.coin_waiting() == false, "монеты: строка «Вы взяли…» сняла ожидание")
+advance(0.1)
+check(sent[#sent] == "юг" and sent[1] == "юг",
+  "монеты: после подтверждения бот пошёл дальше (получено " ..
+  tostring(sent[1]) .. ")")
+
+-- без подтверждения ждём не дольше coinPickupWait, потом идём дальше
+timers = {}
+Bot.state = "walk"
+Bot.i = 1
+Bot.expect, Bot.awaiting, Bot.deadline = nil, false, 0
+Bot.waitUntil, Bot.lookPending = 0, nil
+Bot.walk_repair, Bot.hold, Bot.blind = nil, nil, false
+Bot.battle, Bot.mobs = false, {}
+Bot.cast_reset()
+Bot.coinPending = nil
+Bot.room.vnum, msdp.ROOM = "501", { VNUM = "501", NAME = "Коридор", EXITS = {} }
+Bot.walk.roomWait = nil
+Bot.doorAttempts = 0
+Bot.recover = { step = 0, count = 0, fails = 0 }
+sent = {}
+Bot.on_text_line("Кучка монет лежит здесь.")
+Bot.walk.pulse()
+check(#sent == 0 and Bot.coin_waiting() == true,
+  "монеты: ждём подтверждение, ход стоит")
+advance(Bot.config.coinPickupWait + 0.1)
+Bot.tick(Bot.gen)
+check(not Bot.coin_waiting() and Bot.coinPending == nil,
+  "монеты: по таймауту ожидание сброшено")
+check(sent[#sent] == "юг", "монеты: по таймауту бот продолжил маршрут")
+
+-- coinPickupWait = 0 отключает ожидание
+timers = {}
+Bot.state = "walk"
+Bot.i, Bot.expect, Bot.awaiting = 1, nil, false
+Bot.coinPending = nil
+Bot.config.coinPickupWait = 0
+Bot.on_text_line("Кучка монет лежит здесь.")
+check(Bot.coin_waiting() == false, "монеты: coinPickupWait=0 не включает ожидание")
+Bot.config.coinPickupWait = 2.0
+Bot.state, Bot.route, Bot.i = "idle", nil, 0
+Bot.coinPending = nil
 
 io.write("\nИтог: ", errors == 0 and "все проверки пройдены" or (errors .. " ошибок"), "\n")
 os.exit(errors == 0 and 0 or 1)

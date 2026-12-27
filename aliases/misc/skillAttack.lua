@@ -1,4 +1,4 @@
--- regex: ^аа ?(.*)$
+-- regex: ^аа(?!\s*ф\s*$)\s*(.*)$
 -- name: skillAttack
 -- group: misc
 -- order: 5

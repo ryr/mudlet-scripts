@@ -163,6 +163,7 @@ end
 -- вообще не бьёт. Повторный удар в той же комнате блокирует C.attacked.
 function W.battle_pulse()
   if Bot.state ~= "walk" or Bot.paused then return end
+  if Bot.coin_waiting and Bot.coin_waiting() then return end
   if Bot.expect or Bot.awaiting or Bot.waiting() then return end
   if Bot.lookPending and Bot.now() < Bot.lookPending then return end
   if not Bot.route or Bot.blind then return end
@@ -183,6 +184,9 @@ end
 
 function W.pulse()
   if Bot.state ~= "walk" or Bot.paused then return end
+  -- ждём подтверждение подъёма монет: профильный триггер уже отправил
+  -- «вз все.монет», а ход/бой/действие с «очистить» отменили бы его
+  if Bot.coin_waiting and Bot.coin_waiting() then return end
   -- бой не отменяет атаку по доступным целям комнаты; ходы/действия в бою
   -- по-прежнему не шлются
   if Bot.in_battle() then return W.battle_pulse() end
@@ -508,6 +512,11 @@ end
 
 function W.move(step, retry)
   if not step or not step.dir then return end
+  -- ждём подтверждение подъёма монет: ход/«очистить» отменили бы «вз все.монет»
+  if Bot.coin_waiting and Bot.coin_waiting() then
+    Bot.dbg("[move] ждём подъём монет — ход «" .. tostring(step.dir) .. "» отложен")
+    return
+  end
   -- ослепли: комнату не видно — ход отложим до «Вы прозрели!»
   if Bot.blind then
     Bot.dbg("[move] ослеп — ход «" .. tostring(step.dir) .. "» отложен")
@@ -880,6 +889,7 @@ function W.repair_step()
   if not rep then return W.pulse() end
   if Bot.in_battle() then return end   -- в бою не двигаемся (recovery отложим)
   if Bot.blind then return end         -- ослепли: recovery отложим
+  if Bot.coin_waiting and Bot.coin_waiting() then return end -- ждём монеты
 
   if #rep.dirs == 0 then
     Bot.walk_repair = nil
@@ -1005,18 +1015,50 @@ function W.blocked(kind, door)
   return Bot.fail("не прохожу «" .. tostring(step and step.dir) .. "» (" .. kind .. ")")
 end
 
+-- Снять очередь перед повтором движения по таймауту. Если очистка отключена
+-- настройкой или сейчас недоступна (антибот/пауза/disableClear/dry), повтор не
+-- шлём вслепую: первая команда может ещё ждать в очереди сервера.
+local function retry_clear(dir)
+  if not Bot.config.clearOnMoveRetry then return true end
+  if Bot.config.dry then return true end
+  return Bot.clear_queue("повтор хода: " .. tostring(dir or "?"))
+end
+
+local function timeout_retry_later(delay, still_valid)
+  local function arm()
+    return Bot.later(delay, "повтор хода", function()
+      if Bot.state ~= "walk" or not still_valid() then return end
+      if Bot.paused then return arm() end
+      W.timeout()
+    end)
+  end
+  return arm()
+end
+
 -- молчание сервера после хода
 function W.timeout()
   if Bot.state ~= "walk" then return end
+  -- пока ждём подъём монет, не повторяем ход и не шлём «очистить»;
+  -- после подтверждения/таймаута тик сам вызовет W.pulse/W.timeout
+  if Bot.coin_waiting and Bot.coin_waiting() then return end
 
   -- пока персонаж замер, сервер не присылает новую комнату: повторяем ход
   -- без увеличения doorAttempts/recover и без recovery
   if Bot.hold then
     local rep = Bot.walk_repair
     local step = Bot.route and Bot.route.steps[Bot.i]
+    local delay = Bot.config.holdRetryDelay or 1.0
     if rep then
+      local dir = rep.last or (rep.dirs and rep.dirs[1]) or "recovery"
+      local function still_valid()
+        return Bot.hold and Bot.walk_repair == rep
+      end
+      if not retry_clear(dir) then
+        Bot.deadline = 0
+        return timeout_retry_later(delay, still_valid)
+      end
       Bot.deadline = 0
-      return Bot.later(Bot.config.holdRetryDelay or 1.0, "замер", function()
+      return Bot.later(delay, "замер", function()
         if Bot.state ~= "walk" or not Bot.hold then return end
         if Bot.walk_repair ~= rep then return end
         if rep.last then
@@ -1027,8 +1069,15 @@ function W.timeout()
         end
       end)
     elseif step and step.dir then
+      local function still_valid()
+        return Bot.hold and Bot.route and Bot.route.steps[Bot.i] == step
+      end
+      if not retry_clear(step.dir) then
+        Bot.deadline = 0
+        return timeout_retry_later(delay, still_valid)
+      end
       Bot.deadline = 0
-      return Bot.later(Bot.config.holdRetryDelay or 1.0, "замер", function()
+      return Bot.later(delay, "замер", function()
         if Bot.state ~= "walk" or not Bot.hold then return end
         if Bot.route and Bot.route.steps[Bot.i] == step then
           W.move(step, true)
@@ -1059,6 +1108,13 @@ function W.timeout()
 
   local rep = Bot.walk_repair
   if rep then
+    local dir = rep.last or (rep.dirs and rep.dirs[1]) or "recovery"
+    if not retry_clear(dir) then
+      Bot.deadline = 0
+      return timeout_retry_later(Bot.config.doorRetryDelay or 0.4, function()
+        return Bot.walk_repair == rep
+      end)
+    end
     Bot.doorAttempts = Bot.doorAttempts + 1
     if Bot.doorAttempts > 2 then
       Bot.walk_repair = nil
@@ -1081,17 +1137,33 @@ function W.timeout()
 
   local step = Bot.route and Bot.route.steps[Bot.i]
   if step and step.dir and Bot.doorAttempts < (Bot.config.doorRetryLimit or 3) then
+    local delay = Bot.config.doorRetryDelay or 0.4
+    local function still_valid()
+      return Bot.route and Bot.route.steps[Bot.i] == step and
+        (Bot.expect or Bot.awaiting)
+    end
+    if not retry_clear(step.dir) then
+      Bot.deadline = 0
+      return timeout_retry_later(delay, still_valid)
+    end
     Bot.doorAttempts = Bot.doorAttempts + 1
     Bot.warn("<orange>Нет ответа на «" .. step.dir .. "» — повтор (" ..
       tostring(Bot.doorAttempts) .. "/" ..
       tostring(Bot.config.doorRetryLimit or 3) .. ")")
     -- ожидание шага оставляем, deadline = 0: tick не должен звать pulse
     Bot.deadline = 0
-    return Bot.later(Bot.config.doorRetryDelay or 0.4, "повтор хода", function()
-      if Bot.state == "walk" then W.move(step, true) end
+    return Bot.later(delay, "повтор хода", function()
+      if Bot.state ~= "walk" or not still_valid() then return end
+      W.move(step, true)
     end)
   end
 
+  if step and step.dir and not retry_clear(step.dir) then
+    Bot.deadline = 0
+    return timeout_retry_later(Bot.config.doorRetryDelay or 0.4, function()
+      return Bot.route and Bot.route.steps[Bot.i] == step
+    end)
+  end
   Bot.recover.fails = Bot.recover.fails + 1
   if Bot.recover.fails > Bot.config.moveFailLimit then
     return Bot.fail("ход «" .. tostring(step and step.dir) .. "» не проходит")

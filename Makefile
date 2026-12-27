@@ -127,6 +127,7 @@ test:
 	lua tests/reconnectHarness.lua
 	lua tests/rebindHarness.lua
 	lua tests/minimapHarness.lua
+	lua tests/affectsHarness.lua
 
 # Всё, что можно проверить без Mudlet: логика бота и шапки всех пакетов.
 check: test

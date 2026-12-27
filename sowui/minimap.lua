@@ -15,28 +15,29 @@
 -- false — оставлять). Блок
 -- завершается сразу на первой строке вне карты (триггер minimapEnd), а
 -- короткий таймер после последней 29-символьной строки — запасной вариант:
--- если в нём не меньше 5 строк самой карты, он показывается в видимом
--- MiniConsole (пустые строки остаются на своих местах), короткие обрывки
--- не затирают прошлую карту. Сами окна создаёт uiLayout.lua (SowMiniMap).
+-- если в блоке не меньше 5 строк (как в finish_map, пустые поля тоже
+-- считаются), он показывается в видимом MiniConsole (пустые строки остаются
+-- на своих местах), короткие обрывки не затирают прошлую карту. Сами окна создаёт uiLayout.lua (SowMiniMap).
 
 sowui = sowui or {}
-local old = sowui.minimap
-if old and type(old.timer) == "number" then pcall(killTimer, old.timer) end
+-- При переустановке пакета скрипт выполняется повторно в том же профиле:
+-- обновляем существующую таблицу модуля на месте, сохраняя gen и настройку
+-- remove_from_main, но сбрасывая транзиентное состояние и старый таймер.
+local MM = type(sowui.minimap) == "table" and sowui.minimap or {}
+if type(MM.timer) == "number" then pcall(killTimer, MM.timer) end
 
-local MM = {
-  gen = ((old and old.gen) or 0) + 1,
-  delay = 0.25,          -- блок закрывается после паузы в 29-символьных строках
-  min_lines = 5,         -- минимум строк самой карты (как finish_map в pogonyaem-lysogo)
-  block_len = 0,         -- всего строк блока, включая пустые поля карты
-  map_lines = 0,         -- строк самой карты (не пустых)
-  timer = nil,
-  container = nil,
-  header = nil,
-  pane = nil,
-  visible = nil,
-  stage = nil,
-  remove_from_main = old and old.remove_from_main or false, -- true: удалять строки карты из main
-}
+MM.gen = (MM.gen or 0) + 1
+MM.delay = 0.25          -- блок закрывается после паузы в 29-символьных строках
+MM.min_lines = 5         -- минимум строк блока целиком, с пустыми полями (как finish_map)
+MM.block_len = 0         -- всего строк блока, включая пустые поля карты
+MM.map_lines = 0         -- строк самой карты (не пустых)
+MM.timer = nil
+MM.container = nil
+MM.header = nil
+MM.pane = nil
+MM.visible = nil
+MM.stage = nil
+MM.remove_from_main = MM.remove_from_main or false -- true: удалять строки карты из main
 sowui.minimap = MM
 
 local function valid_window(w)
@@ -66,19 +67,18 @@ function MM.attach(container, header, pane, visible, stage)
   MM.visible, MM.stage = visible, stage
 end
 
--- Завершить накопленный блок. Если строк самой карты достаточно — показать
--- блок целиком (пустые поля на местах), иначе оставить прошлую карту и
--- очистить скрытый буфер.
+-- Завершить накопленный блок. Если блок достаточно длинный (пустые поля
+-- считаются, как в finish_map) — показать блок целиком (пустые поля на
+-- местах), иначе оставить прошлую карту и очистить скрытый буфер.
 function MM.finish()
   stop_timer()
   local total = MM.block_len or 0
-  local n = MM.map_lines or 0
   MM.block_len = 0
   MM.map_lines = 0
   local stage = MM.stage
   if not valid_window(stage) then return false end
 
-  if total > 0 and n >= MM.min_lines and valid_window(MM.visible) then
+  if total >= MM.min_lines and valid_window(MM.visible) then
     local visible = MM.visible
     pcall(function() visible:hide() end)
     pcall(function() stage:show() end)

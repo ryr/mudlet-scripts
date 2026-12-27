@@ -104,6 +104,8 @@ local config_defaults = {
   clearBeforeAction = true, -- «очистить» перед действием маршрута (cmd-шаг)
   clearWhenBusy   = true,   -- «очистить» перед ходом, если идёт каст
   clearOnMoveRetry = true,  -- «очистить» + ход, когда сервер молчит на ход
+  coinPickupWait  = 2.6,    -- сек: ждём «Вы взяли кучку монет…» после «Кучка монет лежит здесь.»
+                            -- (0 = не ждать; иначе «очистить» отменяет подъём монет)
   cmdRoomWait     = 2.0,    -- сек: после действия ждём смену комнаты, прежде чем идти
   zoneProbe       = "обл и",  -- запрос при записи: узнать смежные зоны ("" = не спрашивать)
   entryWait       = 5,      -- сек: ждём «Создан экземпляр зоны» после «гг !обл созда»
@@ -371,6 +373,13 @@ function Bot.send(cmd)
     Bot.dbg("[send] пауза, команда отброшена: " .. cmd)
     return false
   end
+  -- ждём подъём монет: любые команды бота (ход, look, отдых) отложены, иначе
+  -- они встанут в очередь/снимут «вз все.монет». Таймаут ожидания снимает
+  -- блокировку сам (Bot.coin_waiting() становится false).
+  if Bot.running() and Bot.coin_waiting and Bot.coin_waiting() then
+    Bot.dbg("[send] ждём подъём монет, команда отложена: " .. cmd)
+    return false
+  end
   if Bot.config.dry then
     Bot.echo("[dry] " .. cmd)
     return true
@@ -501,10 +510,47 @@ function Bot.clear_allowed()
   return true
 end
 
+-- Ожидание подъёма монет: профильный триггер coins на «Кучка монет лежит здесь.»
+-- отправляет «вз все.монет» без «очистить». Если бот сразу уйдёт или пошлёт
+-- «очистить» (каст/действие/повтор), очередь снимет команду и монеты не
+-- поднимутся. Поэтому на такую строку в проходе ждём подтверждение
+-- «Вы взяли кучку монет, там было N монет…» (или таймаут coinPickupWait).
+Bot.coinPending = Bot.coinPending or nil -- { at = now, deadline = now + coinPickupWait }
+
+function Bot.coin_waiting()
+  local p = Bot.coinPending
+  if not p then return false end
+  return Bot.now() < (p.deadline or 0)
+end
+
+function Bot.coin_pending_start()
+  local wait = tonumber(Bot.config.coinPickupWait) or 2
+  if wait <= 0 or Bot.paused or Bot.config.dry then return false end
+  if Bot.state == "idle" or Bot.state == "record" then return false end
+  local now = Bot.now()
+  Bot.coinPending = { at = now, deadline = now + wait }
+  Bot.dbg("[coins] ждём подтверждения подъёма монет " .. tostring(wait) .. "с")
+  return true
+end
+
+function Bot.coin_pending_done()
+  if not Bot.coinPending then return false end
+  Bot.coinPending = nil
+  Bot.dbg("[coins] подтверждение подъёма получено")
+  if Bot.state == "walk" and not Bot.paused and Bot.walk and Bot.walk.pulse then
+    Bot.later(0.05, "пульс после монет", Bot.walk.pulse)
+  end
+  return true
+end
+
 -- «очистить» — снимает ещё не выполненные команды из очереди сервера.
 -- Возвращает true, если команда действительно ушла.
 function Bot.clear_queue(why)
   if not Bot.clear_allowed() then return false end
+  if Bot.coin_waiting() then
+    Bot.dbg("[очистить] отложено: ждём подъём монет")
+    return false
+  end
   Bot.dbg("[очистить] " .. tostring(why or ""))
   send("очистить")
   return true
@@ -518,6 +564,11 @@ end
 function Bot.run_action(cmd)
   cmd = Bot.trim(cmd)
   if cmd == "" then return false end
+  -- ждём подтверждение подъёма монет: действие отложим (как каст/очистка)
+  if Bot.running() and Bot.coin_waiting and Bot.coin_waiting() then
+    Bot.dbg("[act] ждём подъём монет — действие отложено: " .. cmd)
+    return false, "deferred"
+  end
   -- ходы и выключенное раскрытие — обычным путём (там своя логика dir/expect)
   if not Bot.config.expandActions or Bot.dir_of(cmd) then return Bot.send(cmd) end
   if Bot.paused or Bot.config.dry then return Bot.send(cmd) end
@@ -1347,6 +1398,17 @@ function Bot.on_text_line(line)
   end
   if Bot.sight_line(line) then
     Bot.on_sight()
+    return
+  end
+  -- подъём монет: «Кучка монет лежит здесь.» — профильный триггер шлёт
+  -- «вз все.монет», поэтому ждём подтверждение до хода/«очистить»
+  if Bot.coinPending and line:find("^Вы взяли кучку монет") then
+    Bot.coin_pending_done()
+    return
+  end
+  if Bot.state == "walk" and not Bot.paused and
+    line:find("^Кучка монет лежит здесь") then
+    Bot.coin_pending_start()
     return
   end
   -- «Вы замерли на месте, не в силах шевельнуться!» — это не отказ хода и не
@@ -3497,6 +3559,7 @@ function Bot.entry_begin()
 end
 
 function Bot.walk_begin()
+  Bot.coinPending = nil
   Bot.entryTarget = nil
   Bot.entryDeadline = 0
   Bot.transitBlock = nil
@@ -3553,6 +3616,7 @@ function Bot.stop(reason)
   Bot.deadline = 0
   Bot.waitUntil = 0
   Bot.lookPending = nil
+  Bot.coinPending = nil
   Bot.set_room_fight(false)
   Bot.fightNoiseAt = 0
   Bot.entryTarget = nil
@@ -4097,6 +4161,13 @@ function Bot.attack_do(n)
     return false
   end
 
+  -- ждём подъём монет: профильный sendWithClear() начался бы с «очистить»
+  -- и отменил бы «вз все.монет» — атаку откладываем до подтверждения/таймаута
+  if Bot.running() and Bot.coin_waiting and Bot.coin_waiting() then
+    Bot.dbg("[атака] ждём подъём монет — команда не отправлена")
+    return false
+  end
+
   if Bot.config.dry then
     Bot.echo("[dry] атака " .. Bot.attack_desc())
     return true, "dry"
@@ -4578,12 +4649,30 @@ function Bot.noattack_room_clear(room)
   return cleared
 end
 
+-- есть ли в текущей комнате уже известный моб из «не бить» (например,
+-- магический барьер из noattack_all): массовое заклинание задевает его, и
+-- сервер отвечает «Ваши убеждения…» — это не отказ по текущей цели
+function Bot.room_has_noattack()
+  for _, line in ipairs(Bot.mobs or {}) do
+    if Bot.is_noattack(line) then return line end
+  end
+  return nil
+end
+
 -- сервер отказал в атаке: это мирное/квестовое существо — больше его не бьём
 function Bot.on_attack_refused()
   -- Отказ — ответ на атаку, которую отправил бот. В простое/переходе бот не
   -- бьёт: ручная атака в игре не должна менять «не бить», писать файл зоны и
   -- помечать комнату пропущенной (C.skipRoom).
   if Bot.state ~= "walk" and Bot.state ~= "record" then return end
+  -- В комнате уже есть известный моб из noattack (барьер): отказ пришёл от
+  -- него, а не от первого доступного моба — не помечаем других и не сбрасываем
+  -- бой, пусть атака продолжается обычным циклом.
+  local known = Bot.room_has_noattack()
+  if known then
+    Bot.dbg("[combat] отказ атаки относится к известному «не бить»: " .. tostring(known))
+    return
+  end
   local C = Bot.combat
   local mobs = (C and C.mobs and C.mobs()) or {}
   local first = mobs[1]
@@ -4858,6 +4947,9 @@ function Bot.command(cmd, arg)
   if cmd == "пауза" then
     local on = args[1] ~= "0"
     Bot.paused = on
+    -- пауза снимает ожидание подъёма монет: после продолжения маршрут
+    -- не должен стоять до старого дедлайна coinPickupWait
+    if on then Bot.coinPending = nil end
     Bot.echo(on and "<orange>Пауза включена" or "<green>Пауза снята")
     if not on then
       if Bot.walk and Bot.walk.pulse then Bot.walk.pulse() end
@@ -5590,6 +5682,13 @@ function Bot.tick(generation)
     if Bot.walk and Bot.walk.pulse then Bot.walk.pulse() end
   end
 
+  -- подтверждение подъёма монет не пришло (монет уже нет/триггер не сработал/
+  -- чужая зачистка) — не ждём дольше coinPickupWait, идём дальше
+  if Bot.coinPending and not Bot.coin_waiting() then
+    Bot.coinPending = nil
+    Bot.dbg("[coins] подтверждение подъёма не пришло — продолжаю")
+  end
+
   if Bot.state == "transit" and not Bot.blind then
     if Bot.entryTarget and Bot.vnum() == Bot.entryTarget then
       Bot.entry_begin()
@@ -5623,7 +5722,10 @@ function Bot.tick(generation)
   -- Незапущенный бот ничего не делает и не пишет (состояние только запоминается).
   if Bot.blind and not Bot.paused and Bot.running() then Bot.blind_tick() end
 
-  if Bot.state == "walk" and not Bot.paused then
+  if Bot.state == "walk" and not Bot.paused and
+    not (Bot.coin_waiting and Bot.coin_waiting()) then
+    -- (пока ждём подъём монет, таймауты хода/бой/отдых не трогаем: когда
+    -- coinPickupWait истечёт, coinPending снимется выше и ветка пойдёт)
     if Bot.combat and Bot.combat.check_timeout then Bot.combat.check_timeout() end
     if Bot.blind then
       -- ждём прозрения (попытки снятия — в Bot.blind_tick)

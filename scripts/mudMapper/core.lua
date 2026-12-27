@@ -177,6 +177,7 @@ local msdp_vars = {
   "EXPERIENCE_TNL_MAX",
   "HEALTH_MAX",
   "LAG",
+  "HOLD",
   "MANA_MAX",
   "MOVEMENT_MAX",
   "OPPONENT_HEALTH",

@@ -49,6 +49,7 @@ make lua CMD='print(getProfileName())'   # Lua в живом профиле
 | Переходы `муть` / `гмуть` по списку мест | [aliases/mudMapper/pathfinder.lua](aliases/mudMapper/pathfinder.lua) |
 | Пометка ловушки: `дт <направление>` | [aliases/mudMapper/dtAdd.lua](aliases/mudMapper/dtAdd.lua) |
 | Проверка экипировки сопартийцев | [scripts/groupEquipmentLook.lua](scripts/groupEquipmentLook.lua) |
+| Изменения аффектов из MSDP → вкладка `OOC` | [scripts/affects.lua](scripts/affects.lua) |
 | Отправка команд без дублей: `sendWithClear`, `sendUnique` | [scripts/sendClear.lua](scripts/sendClear.lua) |
 | Сторож соединения: тишина → `send("")` → `reconnect()` | [triggers/misc/reconnect.lua](triggers/misc/reconnect.lua) |
 | Перевязь, когда HP ниже порога | [triggers/misc/rebind.lua](triggers/misc/rebind.lua) |
@@ -74,6 +75,7 @@ make lua CMD='print(getProfileName())'   # Lua в живом профиле
 | `б <лот>` / `бх <лот>` | запрос на бирже / запрос с разбором ответа (мониторинг цен) |
 | `#<N> <команда>` | повторить команду N раз |
 | `аа [цель]` | меткий выстрел |
+| `ааф` | показать текущие аффекты из MSDP |
 | `++ <имя>` / `-- <имя>` | добавить / убрать своего игрока (список `assist_who`) |
 | `л++ <имя>` / `л-- <имя>` | добавить / убрать лидера группы |
 | `ассист` | включить или выключить авто-ассист |
