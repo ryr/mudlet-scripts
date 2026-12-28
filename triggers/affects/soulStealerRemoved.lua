@@ -5,7 +5,7 @@
 -- active: yes
 
 echo(" ------------------ [ --- SOUL STEALER ]")
-demonnic.chat:append("Local")
+sowui.chat:append("Info")
 
 send("гг УД успешно прошло!")
 sow.enableClear()

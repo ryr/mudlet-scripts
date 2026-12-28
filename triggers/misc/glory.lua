@@ -4,5 +4,5 @@
 -- order: 15
 -- active: yes
 
-demonnic.chat:append("Local")
+sowui.chat:append("Info")
 				

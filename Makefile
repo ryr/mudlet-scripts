@@ -24,7 +24,7 @@
 #   make package-ui                # build/sowui.mpackage
 #
 # Проверка:
-#   make test                      # стенды botHarness / reconnectHarness / rebindHarness / minimapHarness
+#   make test                      # стенды botHarness / reconnectHarness / rebindHarness / minimapHarness / sowuiLayoutHarness
 #   make check                     # test + сборка всех вариантов пакетов в --dry-run
 #   make lua CMD='print(getProfileName())'   # Lua в живом профиле (MCP)
 #   make list                      # что входит в пакеты
@@ -54,7 +54,7 @@ help:
 	@echo "  make install [PROFILE=<имя>]   все три пакета и зоны (= install-bot + install-package + install-ui)"
 	@echo "  make install-package           пакет sow: собрать и поставить в профиль"
 	@echo "  make install-bot               пакет sowbot: собрать, поставить, синхронизировать зоны"
-	@echo "  make install-ui                пакет sowui: правая колонка (плашки, чат, карта)"
+	@echo "  make install-ui                пакет sowui: UI поверх mudlet-base-ui (доки, чат, карта, миникарта)"
 	@echo "  make sync-zones                только маршруты bot/zones/ → профиль (по дате изменения)"
 	@echo "  make import-zones              зоны, записанные в игре: профиль → bot/zones/"
 	@echo "  make map-export                карта Mudlet → maps/<профиль>/<зона>.lua (по файлу на зону)"
@@ -71,7 +71,7 @@ help:
 	@echo "  make package-ui                build/sowui.mpackage — sowui/"
 	@echo ""
 	@echo "  Проверка и диагностика:"
-	@echo "  make test                      стенды botHarness, reconnectHarness, rebindHarness, minimapHarness (Lua, без Mudlet)"
+	@echo "  make test                      стенды botHarness, reconnectHarness, rebindHarness, minimapHarness, sowuiLayoutHarness (Lua, без Mudlet)"
 	@echo "  make check                     test + сборка всех вариантов пакетов в --dry-run"
 	@echo "  make lua CMD='<код>'           выполнить Lua в живом профиле (MCP)"
 	@echo "  make list                      что входит в пакеты (файлы и счётчики)"
@@ -88,7 +88,7 @@ install-bot: package-bot
 	python3 tools/install_package.py --package sowbot $(PROFILE_ARG)
 	$(SYNC_ZONES) $(PROFILE_ARG)
 
-# правая колонка UI (плашки, EMCO-чат, карта) — отдельный пакет
+# UI поверх mudlet-base-ui (доки/колонки, чат, карта, миникарта) — отдельный пакет
 install-ui: package-ui
 	python3 tools/install_package.py --package sowui $(PROFILE_ARG)
 
@@ -127,6 +127,7 @@ test:
 	lua tests/reconnectHarness.lua
 	lua tests/rebindHarness.lua
 	lua tests/minimapHarness.lua
+	lua tests/sowuiLayoutHarness.lua
 	lua tests/affectsHarness.lua
 
 # Всё, что можно проверить без Mudlet: логика бота и шапки всех пакетов.
@@ -171,8 +172,8 @@ list:
 	@echo "  aliases/   $(shell find aliases -name '*.lua' | wc -l | tr -d ' ') файлов"
 	@echo "  пакет:     build/sow.mpackage (make package / make install-package)"
 	@echo ""
-	@echo "Правая колонка UI (пакет sowui, make install-ui):"
-	@ls -1 sowui/*.lua sowui/triggers/*.lua 2>/dev/null || true
+	@echo "UI поверх mudlet-base-ui (пакет sowui, make install-ui):"
+	@ls -1 sowui/*.lua sowui/triggers/*.lua sowui/aliases/*.lua 2>/dev/null || true
 	@echo "  пакет:     build/sowui.mpackage (make package-ui / make install-ui)"
 	@echo ""
 	@echo "Карты зон (данные профиля, make map-export / make map-import):"

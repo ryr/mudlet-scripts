@@ -46,7 +46,7 @@ function echo(text)
   console[#console + 1] = tostring(text)
 end
 
-demonnic = {
+sowui = {
   chat = {
     cecho = function(self, tab, line)
       output[#output + 1] = { tab = tab, line = line }
@@ -104,7 +104,7 @@ end
 
 -- ===== 2. неизвестные буквы =====
 check(A.decode("юж") == "аЖ", "частичная расшифровка: известная строчная, неизвестная капсом")
-check(A.decode("жт") == "ЖТ", "нет известных букв: имя остаётся как есть капсом")
+check(A.decode("жж") == "ЖЖ", "нет известных букв: имя остаётся как есть капсом")
 check(A.decode("якеонрю") == "слепота", "живой пример: якеонрю -> слепота")
 
 -- ===== 3. стартовый снимок не печатает текущие аффекты =====
@@ -141,8 +141,8 @@ msdp.AFFECTS["гюыхрю"] = { VAL = "-1", TIME = "6050" }
 reset_output()
 fire()
 check(#output == 1 and output[1].line ==
-  "<magenta>[Аффекты] <white>защита<reset> <slate_grey>(снят)<reset>\n",
-  "VAL=-1: (снят) серым, без VAL и TIME")
+  "<magenta>[Аффекты] <white>защита<reset> <slate_grey>(снято)<reset>\n",
+  "VAL=-1: (снято) серым, без VAL и TIME")
 
 -- ===== 8. пропажа из списка AFFECTS — не снятие =====
 reset_output()
@@ -157,6 +157,35 @@ reset_output()
 msdp.AFFECTS["гюыхрю"] = nil
 fire()
 check(#output == 0, "активный аффект убран из AFFECTS: не логируется")
+
+-- ===== 8b. фильтр аффектов: не выводим в чат =====
+msdp.AFFECTS["нлнкнфемхе"] = { VAL = "3", TIME = "100" }
+msdp.AFFECTS["янопнрхбкъелнярэ_бнгдсус"] = { VAL = "2", TIME = "200" }
+msdp.AFFECTS["янопнрхбкъелнярэ_гелке"] = { VAL = "2", TIME = "300" }
+reset_output()
+fire()
+check(#output == 0, "фильтр: три скрытых аффекта не выводятся")
+check(A.filtered("нлнкнфемхе") and A.filtered("янопнрхбкъелнярэ_бнгдсус") and
+  A.filtered("янопнрхбкъелнярэ_гелке"),
+  "фильтр: имена распознаны")
+check(A.filtered("гюыхрю") == false, "фильтр: обычный аффект не скрыт")
+
+msdp.AFFECTS["гюыхрю"] = { VAL = "2", TIME = "100" }
+reset_output()
+fire()
+check(#output == 1 and output[1].line:find("защита", 1, true),
+  "фильтр: обычный аффект выводится")
+
+msdp.AFFECTS["нлнкнфемхе"] = { VAL = "-1", TIME = "0" }
+reset_output()
+fire()
+check(#output == 0, "фильтр: снятие скрытого аффекта тоже не выводится")
+
+local filtered_list = A.format_list(msdp.AFFECTS)
+check(filtered_list:find("омоложение", 1, true) and
+  filtered_list:find("сопротивляемость_воздуху", 1, true) and
+  filtered_list:find("сопротивляемость_земле", 1, true),
+  "фильтр: ааф показывает скрытые аффекты")
 
 -- ===== 9. несколько изменений сортируются по расшифрованному имени =====
 msdp.AFFECTS = {
@@ -207,7 +236,7 @@ msdp.LAG = nil
 reset_output()
 fire("msdp.LAG")
 check(#output == 1 and output[1].line ==
-  "<dodger_blue>[Аффекты] <white>Lag<reset>: 1 <slate_grey>(снят)<reset>\n",
+  "<dodger_blue>[Аффекты] <white>Lag<reset>: 1 <slate_grey>(снято)<reset>\n",
   "LAG исчез: строка с пометкой")
 
 -- ===== 10. список аффектов для алиаса «ааф» =====
@@ -221,8 +250,8 @@ check(list == table.concat({
   "Аффекты:",
   "   защита  [2]  11:08",
   "   полет  [2]  01:05",
-  "   сила  (снят)",
-  "   слепота  (снят)",
+  "   сила  (снято)",
+  "   слепота  (снято)",
 }, "\n") .. "\n", "ааф: формат списка, VAL/TIME и сортировка")
 check(A.format_list({}) == "Аффекты:\n", "ааф: пустой список")
 check(A.format_time(6680) == "11:08" and A.format_time(80) == "00:08" and
@@ -233,7 +262,7 @@ check(A.format_time(6680) == "11:08" and A.format_time(80) == "00:08" and
 msdp.AFFECTS = { ["яхкю"] = { VAL = "-1", TIME = "0" } }
 console = {}
 A.print_list()
-check(#console == 1 and console[1] == "Аффекты:\n   сила  (снят)\n",
+check(#console == 1 and console[1] == "Аффекты:\n   сила  (снято)\n",
   "ааф: вывод в основное окно через echo")
 
 -- ===== 11. перезагрузка снимает старые обработчики =====

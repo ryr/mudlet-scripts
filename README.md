@@ -2,8 +2,8 @@
 
 Скрипты и бот автопрохождения зон для [Mudlet](https://www.mudlet.org/) — клиента для
 текстовых MUD. Написаны под русскоязычный MUD «Сфера Миров» и собираются в три пакета:
-`sow` (триггеры, алиасы, скрипты профиля), `sowbot` (бот) и `sowui` (правая колонка:
-плашки, чат и карта). Источник истины — этот репозиторий; всё, что стоит в клиенте,
+`sow` (триггеры, алиасы, скрипты профиля), `sowbot` (бот) и `sowui` (UI поверх
+`mudlet-base-ui`: доки и колонки, чат, плашки, карта и миникарта). Источник истины — этот репозиторий; всё, что стоит в клиенте,
 собирается из его файлов.
 
 ## Установка
@@ -55,7 +55,7 @@ make lua CMD='print(getProfileName())'   # Lua в живом профиле
 | Перевязь, когда HP ниже порога | [triggers/misc/rebind.lua](triggers/misc/rebind.lua) |
 | Статусная строка: бой, цель, деньги | [triggers/misc/prompt.lua](triggers/misc/prompt.lua) |
 | Автовход в игру и класс персонажа | [triggers/autoEnter/](triggers/autoEnter) |
-| Правая колонка: плашки, EMCO-чат и карта | [sowui/](sowui/) |
+| UI поверх `mudlet-base-ui`: доки/колонки, чат, плашки, карта, миникарта | [sowui/](sowui/) |
 | Бот автопрохождения зон | [bot/](bot/) — см. [bot/README.md](bot/README.md) |
 
 ## Алиасы
@@ -78,7 +78,7 @@ make lua CMD='print(getProfileName())'   # Lua в живом профиле
 | `ааф` | показать текущие аффекты из MSDP |
 | `++ <имя>` / `-- <имя>` | добавить / убрать своего игрока (список `assist_who`) |
 | `л++ <имя>` / `л-- <имя>` | добавить / убрать лидера группы |
-| `ассист` | включить или выключить авто-ассист |
+| `ассист` | включить или выключить фулл-контрол |
 | `ц <номера>` / `цсброс` | задать номера целей / сбросить |
 | `п <команда>`, `пп <цель>`, `уу <цель>` | приказ петами: команда, добить и помочь, только добить |
 | `петов <N>` | сколько петов идёт перед персонажем (для нумерации целей) |
@@ -136,7 +136,7 @@ make package-bot       # build/sowbot.mpackage — из bot/ и bot/aliases/
 make package-ui        # build/sowui.mpackage — из sowui/
 make install-package   # поставить пакет sow в профиль
 make install-bot       # поставить пакет sowbot и синхронизировать зоны
-make install-ui        # поставить пакет sowui в профиль
+make install-ui        # поставить пакет sowui в профиль (нужен пакет mudlet-base-ui)
 make sync-zones        # только маршруты: bot/zones/ → профиль
 make import-zones      # зоны, записанные в игре: профиль → bot/zones/
 make map-export        # карта Mudlet → maps/<профиль>/<зона>.lua
@@ -175,6 +175,51 @@ python3 tools/map_sync.py export --profile sowmud.ru --dry-run      # план �
 - Настройки `generic_mapper` (`map downloads/configs.lua`, `map_save.dat`) в карту не
   входят и этой синхронизацией не переносятся.
 
+## UI поверх mudlet-base-ui (`sowui`)
+
+Пакет `sowui` подключается к официальному `mudlet-base-ui` без изменения его
+исходника: слой совместимости (`sowui/baseui_compat.lua`) перехватывает его
+раскладку, а `sowui/uiLayout.lua` создаёт секции, чат, плашки и миникарту.
+
+- Правый док по умолчанию занимает 25% ширины окна; в нём шапка `BADGES`
+  и колонка `CHAT` → `MAP`. Полосы Vitals отключены.
+- Секции можно переносить между колонками и доками, колонки — в отдельный
+  левый док. Ширина доков, колонок и высота секций меняются мышью за
+  разделители или командами; всё сохраняется в `sowvar.sowui` (только данные).
+- Миникарта по умолчанию плавает и прижата к верхнему правому углу основного
+  вывода (сразу слева от правого дока); её можно встроить второй колонкой в
+  правый док и вернуть обратно.
+- Плашки `botPanel`, `mapperLabel`, `assistLabel` живут в секции `BADGES`.
+  Серый `botPanel` — inline-block с минимальной шириной
+  `sowvar.sowui.badges.bot_min_width` (по умолчанию 300px): если справа
+  хватает места, компактные цветные кнопки `MAP` и `BOT` (без текста,
+  `map_width=28`, `assist_width=24`, `button_height=24`) встают правее
+  него в одну строку, иначе переносятся под него.
+- Чат — `sowui.chat` (`append/cecho/echo/decho/hecho/addTab/switchTab`),
+  вкладки `All, Info, City, OOC, Tells, Group, Clan`; маршрутизация только
+  явная из триггеров, встроенный чат-захват BaseUI отключён.
+
+Команды в игре:
+
+```
+sowui                    -- состояние раскладки и справка
+sowui reset              -- вернуть раскладку по умолчанию
+sowui width right|left N -- ширина дока в процентах
+sowui minimap float      -- плавающая миникарта (у якоря справа от вывода)
+sowui minimap anchor     -- вернуть плавающую миникарту к правому доку
+sowui minimap dock [right|left] [col]  -- встроить миникарту колонкой
+sowui movecol right|left I left|right  -- перенести колонку в другой док
+sowui move chat|map|badges|minimap right|left col|header
+sowui colwidth right|left I N          -- ширина колонки в процентах
+sowui newcol right|left section        -- вынести секцию в новую колонку
+sowui delcol right|left I              -- удалить колонку (секции вернутся в первую)
+sowui reload             -- перечитать sowvar.sowui
+```
+
+Разделители: у борта окна — ширина дока, между колонками — их ширина,
+между секциями — высота. `baseui hide/show/dock` и смена темы BaseUI
+работают и для наших секций. Для работы нужен установленный пакет `mudlet-base-ui`.
+
 ## Секреты и персонажи
 
 В файлах репозитория — только плейсхолдеры (`${MUD_ACCOUNT}`, `${MUD_PASSWORD}`,
@@ -188,9 +233,11 @@ python3 tools/map_sync.py export --profile sowmud.ru --dry-run      # план �
 
 ## Требования
 
-- Mudlet 5+, пакет
-  [`generic_mapper`](https://wiki.mudlet.org/w/Manual:Generic_Mapper) и `demonnic.chat`.
+- Mudlet 5+, пакеты
+  [`generic_mapper`](https://wiki.mudlet.org/w/Manual:Generic_Mapper) и
+  `mudlet-base-ui` (UI `sowui` работает поверх него, исходник BaseUI не меняется).
 - Сервер MUD должен поддерживать MSDP.
+- EMCO/EMCOChat больше не нужны: чат ведёт собственный модуль `sowui.chat`.
 - Python 3 для сборки пакетов и инструментов; установка идёт через MCP, профиль открыт.
 
 ## Ссылки

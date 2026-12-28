@@ -5,5 +5,5 @@
 -- active: yes
 
 send("гг Ойтлично! Вы прошли проверку на ботинг.")
-demonnic.chat:append("OOC")
+sowui.chat:append("OOC")
 sowvar.antiBotLastSent = 0

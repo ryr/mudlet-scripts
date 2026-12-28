@@ -25,14 +25,17 @@ sow = sow or {}
 sowvar = sowvar or {}
 -- При перезагрузке скрипта убираем старую плашку с тем же именем.
 local old_mapper = Geyser.windowList and Geyser.windowList["mapperLabel"]
+if not old_mapper and sowui and sowui.ui and sowui.ui.badgeLabels then
+  old_mapper = sowui.ui.badgeLabels["mapperLabel"]
+end
 if old_mapper then pcall(function() old_mapper:delete() end) end
 
 local mapperLabel = Geyser.Label:new({
   name = "mapperLabel",
   x = "-620px",
   y = "10px",
-  width = "75px",
-  height = "30px",
+  width = "28px",
+  height = "24px",
 })
 
 -- кэш последнего отрисованного состояния (чтобы не перерисовывать без нужды)
@@ -57,28 +60,36 @@ function sow.updateMapperLabel()
   if on == mapperLabelLastState then return end   -- состояние не менялось — ничего не делаем
   mapperLabelLastState = on
 
+  mapperLabel:echo("<center><b>M</b></center>", on and "black" or "white")
   if on then
-    mapperLabel:echo("<center><font color='black'><b>MAP: ON</b></font></center>")
     mapperLabel:setStyleSheet([[
       background-color: rgb(0, 160, 255);
       border: 2px solid darkblue;
-      border-radius: 5px;
+      border-radius: 4px;
+      padding: 0px;
+      margin: 0px;
     ]])
+    pcall(function() mapperLabel:setToolTip("MAP: ON", 3) end)
   else
-    mapperLabel:echo("<center><font color='white'><b>MAP: OFF</b></font></center>")
     mapperLabel:setStyleSheet([[
       background-color: rgb(120, 120, 120);
       border: 2px solid #444444;
-      border-radius: 5px;
+      border-radius: 4px;
+      padding: 0px;
+      margin: 0px;
     ]])
+    pcall(function() mapperLabel:setToolTip("MAP: OFF", 3) end)
   end
 end
 
 -- Функция переключения. Нужна только этой плашке — локальная.
 local function toggleMapper()
   if not map then return end
-  setMapperState(not (map.mapping == true))
+  local on = not (map.mapping == true)
+  setMapperState(on)
   sow.updateMapperLabel()
+  cecho("<cyan>[MAP]<reset> маппинг: " ..
+    (on and "включён" or "выключен") .. "\n")
 end
 
 -- Привязываем клик к функции. Передаём саму функцию, а не строку "toggleMapper":

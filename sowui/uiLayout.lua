@@ -4,386 +4,821 @@
 -- active: yes
 
 -- =====================================================================
--- sowui: правая колонка — плашки, EMCO-чат и mapper
+-- sowui поверх mudlet-base-ui: доки, колонки, секции, чат, карта, миникарта
 -- =====================================================================
--- В пакете sowui лежат и сами панели: botPanel.lua, autoAssistLabel.lua,
--- mapperLabel.lua; этот скрипт только раскладывает их в правой колонке.
--- Закрепляет в правой части главного окна:
---   сверху — строку плашек: botPanel слева, mapperLabel и assistLabel справа;
---   ниже — существующий EMCO-чат (demonnic.container);
---   внизу — встроенный Geyser.Mapper в Adjustable.Container.
--- Ширина колонки — как у EMCO-чата (~31%), контейнеры прикреплены к правому
--- борту и заблокированы. Плашки не пересоздаются: их клики сохраняются.
--- Скрипт идемпотентен: переживает перезагрузку/переустановку пакета и ждёт
--- появления чужих объектов (EMCO-чат, плашки), не завися от порядка загрузки.
+-- Исходник BaseUI не меняется. uiLayout создаёт наши секции и наполнение
+-- (чат, плашки, миникарта), а baseui_compat перехватывает публичные функции
+-- раскладки BaseUI. Настройки — в sowvar.sowui (только данные).
+--
+-- По умолчанию: правый док 25%, в нём шапка badges и колонка chat/map;
+-- левый док пуст; миникарта плавает слева от правого дока у верхнего края.
+-- Колонки/секции/ширины настраиваются командами `sowui ...`, разделителями
+-- мыши или правкой sowvar.sowui.
 
 sowui = sowui or {}
 
-local CFG = {
-  chat_ratio = 0.3117, -- ширина правой колонки от ширины окна (как у EMCO-чата)
-  header_top = 0,      -- без верхнего отступа у блока плашек
-  header_gap = 0,      -- без отступа от блока плашек до чата
-  gap = 0,             -- минимальный отступ между чатом и картой
-  chat_part = 0.58,    -- доля чата в оставшейся высоте (после плашек и зазоров)
-  bot_h = 40,          -- высота botPanel (под шрифт 9)
-  map_w = 75, map_h = 30,
-  assist_w = 60, assist_h = 30,
-  panel_margin = 0,    -- без полей строки плашек внутри правой колонки
-  panel_gap = 6,       -- зазор между botPanel и плашками
-  labels_gap = 6,      -- зазор между mapperLabel и assistLabel
-  -- миникарта: плавает поверх основного вывода
-  minimap_x = 734,
-  minimap_y = 4,
-  minimap_w = 248,
-  minimap_content_h = 230,
-  minimap_header_h = 18, -- заголовок 16px + 2px зазор, как у Map
-  minimap_pad = 2,       -- padding контейнера, как у SowMapRight
-  minimap_bottom = 2,    -- рамка Adjustable.Container: 2px padding + 1px снизу
-  minimap_font_size = 15,
-}
-
-local function kill_handler(id)
-  if type(id) == "number" and id > 0 then
-    pcall(killAnonymousEventHandler, id)
-  end
+-- версия sowui до BaseUI оставляла анонимный обработчик sysWindowResizeEvent
+-- (sowui.resizeHandler) и ссылки на свои контейнеры; после обновления пакета
+-- его обработчик продолжает жить в профиле и мешает новой раскладке
+if type(sowui.resizeHandler) == "number" then
+  pcall(killAnonymousEventHandler, sowui.resizeHandler)
 end
-
--- остановить прошлую загрузку скрипта (переустановка пакета в том же профиле)
-kill_handler(sowui.resizeHandler)
 sowui.resizeHandler = nil
-sowui.gen = (sowui.gen or 0) + 1
-local gen = sowui.gen
-sowui.applying = false
--- при перезагрузке скрипта контейнеры карты и миникарты пересоздаём заново
 sowui.mapContainer, sowui.mapWidget, sowui.mapHeader = nil, nil, nil
 sowui.minimapContainer, sowui.minimapHeader, sowui.minimapPane = nil, nil, nil
+sowui.gen = nil
 
-local function warn_once(err)
-  if sowui.warned then return end
-  sowui.warned = true
-  pcall(cecho, "\n<red>sowui: " .. tostring(err) .. "\n")
+local L = sowui.layout
+local C = sowui.baseui
+local Chat = sowui.chat
+
+-- остановить прошлую загрузку этого скрипта
+if type(sowui.ui) == "table" and type(sowui.ui.cleanup) == "function" then
+  pcall(sowui.ui.cleanup, sowui.ui)
 end
 
-local function drop(w)
+local U = {}
+sowui.ui = U
+U.gen = ((U.gen or 0) + 1)
+U.handlers = {}
+U.timers = {}
+U.sections = {}
+U.sectionsByWindow = {}
+U.ready = false
+U.applying = false
+U.warned = false
+U.badgeLabels = {}
+U.minimapMode = nil
+U.minimapSection = nil
+U.minimapFloat = nil
+U.minimapPane = nil
+U.minimapVisible = nil
+U.minimapStage = nil
+
+local px = function(v) return tostring(math.floor((tonumber(v) or 0) + 0.5)) .. "px" end
+
+local function warn(msg)
+  U.last_error = tostring(msg)
+  if U.warned then return end
+  U.warned = true
+  pcall(cecho, "\n<red>sowui: " .. tostring(msg) .. "\n")
+end
+
+function U.getSettings()
+  return U.settings
+end
+
+local function emit(text)
+  pcall(cecho, "\n<cyan>" .. tostring(text) .. "<reset>\n")
+end
+
+local function delete_window(w)
   if not w then return end
   pcall(function() w:hide() end)
   pcall(function() w:delete() end)
 end
 
-local function drop_map()
-  local all = Adjustable and Adjustable.Container and Adjustable.Container.all or {}
-  local old = all["SowMapRight"]
-  if old then
-    drop(old)
-    if Adjustable.Container.all["SowMapRight"] == old then
-      Adjustable.Container.all["SowMapRight"] = nil
-    end
-  else
-    local w = Geyser and Geyser.windowList and Geyser.windowList["SowMapRightWidget"]
-    if w then drop(w) end
+local function delete_named(name)
+  local w = Geyser and Geyser.windowList and Geyser.windowList[name]
+  if w then delete_window(w) end
+  local all = Adjustable and Adjustable.Container and Adjustable.Container.all
+  if all and all[name] then
+    local obj = all[name]
+    if obj and not obj.deleted then delete_window(obj) end
+    if all[name] == obj then all[name] = nil end
   end
-  sowui.mapContainer, sowui.mapWidget, sowui.mapHeader = nil, nil, nil
 end
 
-local function metrics()
-  local winW, winH = getMainWindowSize()
-  winW = tonumber(winW) or 1459
-  winH = tonumber(winH) or 799
-  local W = math.floor(winW * CFG.chat_ratio + 0.5)
-  if W < 240 then W = 240 end
-  if W > winW - 200 then W = math.max(240, winW - 200) end
-  local headerH = CFG.header_top + CFG.bot_h + CFG.header_gap
-  local rest = math.max(120, winH - headerH - CFG.gap)
-  local chatH = math.floor(rest * CFG.chat_part + 0.5)
-  return {
-    winW = winW, winH = winH, W = W,
-    headerH = headerH,
-    chatY = headerH, chatH = chatH,
-    mapY = headerH + chatH + CFG.gap, mapH = rest - chatH,
-  }
-end
-
-local function px(v)
-  return tostring(math.floor(v + 0.5)) .. "px"
-end
-
--- поставить окно (Geyser.Label или контейнер) с отступом right_offset от правого края
-local function place(w, M, right_offset, y, width, height)
-  local want_x = M.winW - right_offset
-  local ok = false
-  pcall(function()
-    local cx, cy = w:get_x(), w:get_y()
-    local cw, ch = w:get_width(), w:get_height()
-    local need_pos = math.abs(cx - want_x) > 0 or math.abs(cy - y) > 0
-    local need_size = math.abs(cw - width) > 0 or math.abs(ch - height) > 0
-    if need_pos then w:move("-" .. tostring(math.floor(right_offset + 0.5)) .. "px", px(y)) end
-    if need_size then w:resize(px(width), px(height)) end
-    ok = true
-  end)
-  return ok
-end
-
--- поставить окно по абсолютным координатам (без привязки к чату)
-local function place_at(w, x, y, width, height)
-  local ok = false
-  pcall(function()
-    local cx, cy = w:get_x(), w:get_y()
-    local cw, ch = w:get_width(), w:get_height()
-    local need_pos = math.abs(cx - x) > 0 or math.abs(cy - y) > 0
-    local need_size = math.abs(cw - width) > 0 or math.abs(ch - height) > 0
-    if need_pos then w:move(px(x), px(y)) end
-    if need_size then w:resize(px(width), px(height)) end
-    ok = true
-  end)
-  return ok
-end
-
-local function get_label(name)
-  return Geyser and Geyser.windowList and Geyser.windowList[name] or nil
-end
-
--- Убрать панель ввода у EMCO-чата: скрываем её у всех вкладок и запрещаем
--- EMCO создавать её заново (новые вкладки берут флаг chat.commandLine).
-local function disable_chat_commandline()
-  local chat = demonnic and demonnic.chat
-  if not chat then return false end
-  chat.commandLine = false
-  local consoles = type(chat.consoles) == "table" and chat.consoles or {}
-  for _, tab in ipairs(consoles) do
-    local w = chat.mc and chat.mc[tab]
-    if w then
-      if type(w.disableCommandLine) == "function" then
-        pcall(function() w:disableCommandLine() end)
-        w.commandLine = false
-      elseif type(chat.disableCmdLine) == "function" then
-        pcall(function() chat:disableCmdLine(tab) end)
+local function walk_windows()
+  local out, seen = {}, {}
+  local function walk(cont)
+    if type(cont) ~= "table" or seen[cont] then return end
+    seen[cont] = true
+    for name, w in pairs(cont.windowList or {}) do
+      out[#out + 1] = { name = name, window = w }
+      walk(w)
+    end
+  end
+  pcall(walk, Geyser)
+  local all = Adjustable and Adjustable.Container and Adjustable.Container.all
+  if all then
+    for name, w in pairs(all) do
+      if w and not seen[w] then
+        seen[w] = true
+        out[#out + 1] = { name = name, window = w }
+        pcall(walk, w)
       end
     end
   end
-  return true
+  return out
 end
 
-local function apply_labels(M)
-  local margin = CFG.panel_margin
-  local badges = CFG.map_w + CFG.labels_gap + CFG.assist_w
-  -- ширину botPanel считаем как остаток колонки, чтобы все плашки влезали в строку
-  local bot_w = M.W - margin * 2 - badges - CFG.panel_gap
-  if bot_w < 120 then bot_w = 120 end
-  local left = margin
-  local smallY = CFG.header_top + math.floor((CFG.bot_h - CFG.map_h) / 2)
-  local mapOff = left + bot_w + CFG.panel_gap
-  local assistOff = mapOff + CFG.map_w + CFG.labels_gap
-
-  local bot = get_label("botPanel")
-  local map = get_label("mapperLabel")
-  local assist = get_label("assistLabel")
-  if bot then place(bot, M, M.W - left, CFG.header_top, bot_w, CFG.bot_h) end
-  if map then place(map, M, M.W - mapOff, smallY, CFG.map_w, CFG.map_h) end
-  if assist then place(assist, M, M.W - assistOff, smallY, CFG.assist_w, CFG.assist_h) end
-  return bot ~= nil and map ~= nil and assist ~= nil
-end
-
-local function apply_chat(M)
-  local c = demonnic and demonnic.container
-  if not c or c.deleted then return false end
-  place(c, M, M.W, M.chatY, M.W, M.chatH)
-  if c.attached ~= "right" then
-    pcall(function() c:attachToBorder("right") end)
-  end
-  pcall(function() c:lockContainer("standard") end)
-  pcall(disable_chat_commandline)
-  return true
-end
-
-local function drop_minimap()
-  local MM = sowui.minimap
-  if MM and type(MM.detach) == "function" then
-    pcall(MM.detach)
-  end
-  local all = Adjustable and Adjustable.Container and Adjustable.Container.all or {}
-  local old = all["SowMiniMap"]
-  if old then
-    drop(old)
-    if Adjustable.Container.all["SowMiniMap"] == old then
-      Adjustable.Container.all["SowMiniMap"] = nil
+local function destroy_by_name(name)
+  local seen = {}
+  local objs = {}
+  local function add(w)
+    if w and type(w) == "table" and not seen[w] then
+      seen[w] = true
+      objs[#objs + 1] = w
     end
+  end
+  for _, item in ipairs(walk_windows()) do
+    if item.name == name or (item.window and item.window.name == name) then
+      add(item.window)
+    end
+  end
+  add(Geyser.windowList and Geyser.windowList[name])
+  local all = Adjustable and Adjustable.Container and Adjustable.Container.all
+  add(all and all[name])
+  for _, w in ipairs(objs) do
+    pcall(function() if not w.deleted then w:hide() end end)
+    pcall(function() if not w.deleted then w:delete() end end)
+    pcall(function() if not w.deleted then w.deleted = true end end)
+  end
+  if Geyser.windowList then Geyser.windowList[name] = nil end
+  if all then all[name] = nil end
+end
+
+local function delete_by_prefix(prefix)
+  local seen, objs = {}, {}
+  local function add(w)
+    if w and type(w) == "table" and not seen[w] then
+      seen[w] = true
+      objs[#objs + 1] = w
+    end
+  end
+  for _, item in ipairs(walk_windows()) do
+    local n = item.name or (item.window and item.window.name)
+    if type(n) == "string" and n:sub(1, #prefix) == prefix then add(item.window) end
+  end
+  local all = Adjustable and Adjustable.Container and Adjustable.Container.all
+  if all then
+    for name, w in pairs(all) do
+      if type(name) == "string" and name:sub(1, #prefix) == prefix then add(w) end
+    end
+  end
+  for _, w in ipairs(objs) do
+    delete_window(w)
+    if w.name and Geyser.windowList and Geyser.windowList[w.name] == w then
+      Geyser.windowList[w.name] = nil
+    end
+    if w.name and all and all[w.name] == w then all[w.name] = nil end
+  end
+end
+
+local function find_window_by_name(name)
+  local all = Adjustable and Adjustable.Container and Adjustable.Container.all
+  if all and all[name] then return all[name] end
+  if Geyser.windowList and Geyser.windowList[name] then return Geyser.windowList[name] end
+  for _, item in ipairs(walk_windows()) do
+    if item.name == name or (item.window and item.window.name == name) then
+      return item.window
+    end
+  end
+  return nil
+end
+
+local function add_handler(event, fn)
+  local id = registerAnonymousEventHandler(event, fn)
+  U.handlers[#U.handlers + 1] = id
+  return id
+end
+
+local function kill_handlers()
+  for _, id in ipairs(U.handlers or {}) do pcall(killAnonymousEventHandler, id) end
+  U.handlers = {}
+end
+
+local function kill_timers()
+  for _, id in ipairs(U.timers or {}) do pcall(killTimer, id) end
+  U.timers = {}
+end
+
+local function theme()
+  return L.theme(type(BaseUI) == "table" and BaseUI.themeName or "midnight")
+end
+
+local function parse_hex(hex, alpha)
+  if type(hex) ~= "string" then return 20, 23, 28, alpha or 255 end
+  local r, g, b = hex:match("#(%x%x)(%x%x)(%x%x)")
+  if not r then return 20, 23, 28, alpha or 255 end
+  return tonumber(r, 16), tonumber(g, 16), tonumber(b, 16), alpha or 255
+end
+
+-- ------------------------------------------------------------- очистка
+
+function U.cleanup()
+  kill_handlers()
+  kill_timers()
+  if U.minimapTimer then pcall(killTimer, U.minimapTimer); U.minimapTimer = nil end
+  if type(Chat.detach) == "function" then pcall(Chat.detach, Chat) end
+  destroy_by_name("SowUI_badges_section")
+  destroy_by_name("SowUI_minimap_section")
+  destroy_by_name("SowUILeftDock")
+  destroy_by_name("SowMiniMap")
+  destroy_by_name("SowMiniMapHeader")
+  destroy_by_name("SowMiniMapPane")
+  destroy_by_name("SowMiniMapConsole")
+  destroy_by_name("SowMiniMapStage")
+  -- старые контейнеры прежней версии sowui
+  destroy_by_name("SowMapRight")
+  destroy_by_name("SowMapRightHeader")
+  destroy_by_name("SowMapRightPane")
+  destroy_by_name("SowMapRightWidget")
+  -- остатки EMCO/EMCOChat из прежней версии sowui
+  destroy_by_name("EMCOPrebuiltChatContainer")
+  if type(BaseUI) == "table" and BaseUI.sections then
+    for _, key in ipairs({"badges", "minimap"}) do
+      local sec = BaseUI.sections[key]
+      if sec and not sec.deleted then delete_window(sec) end
+      BaseUI.sections[key] = nil
+    end
+  end
+  U.handlers = {}
+  U.timers = {}
+  U.sections = {}
+  U.sectionsByWindow = {}
+  U.ready = false
+  U.minimapMode = nil
+  U.minimapSection = nil
+  U.minimapFloat = nil
+  U.minimapPane = nil
+  U.minimapVisible = nil
+  U.minimapStage = nil
+  U.badgeLabels = {}
+  U.badgesRaised = nil
+end
+
+function U.teardownUI()
+  if type(Chat.detach) == "function" then pcall(Chat.detach, Chat) end
+  if type(BaseUI) == "table" and BaseUI.sections then
+    for _, key in ipairs({"badges", "minimap"}) do
+      local sec = BaseUI.sections[key]
+      if sec and not sec.deleted then delete_window(sec) end
+      BaseUI.sections[key] = nil
+    end
+  end
+  destroy_by_name("SowMiniMap")
+  destroy_by_name("SowMiniMapPane")
+  destroy_by_name("SowMiniMapConsole")
+  destroy_by_name("SowMiniMapStage")
+  U.sections = {}
+  U.sectionsByWindow = {}
+  U.ready = false
+  U.minimapMode = nil
+  U.minimapSection = nil
+  U.minimapFloat = nil
+  U.minimapPane = nil
+  U.minimapVisible = nil
+  U.minimapStage = nil
+  U.badgesRaised = nil
+end
+
+function U.beforeUninstall()
+  U.teardownUI()
+end
+
+-- ------------------------------------------------------------- настройки
+
+local function load_settings()
+  sowvar = sowvar or {}
+  U.settings = L.normalize(sowvar.sowui)
+  sowvar.sowui = U.settings
+end
+
+function U.persist()
+  sowvar = sowvar or {}
+  if U.settings then sowvar.sowui = U.settings end
+end
+
+-- ------------------------------------------------------------- секции
+
+local ensure_badge_labels
+
+local function make_section(key, title)
+  if type(BaseUI) ~= "table" or not BaseUI.container then return nil end
+  local existing = BaseUI.sections[key]
+  local all = Adjustable and Adjustable.Container and Adjustable.Container.all
+  if existing and existing.name == "SowUI_" .. key .. "_section" and not existing.deleted and
+     (not all or all[existing.name] == existing) then
+    return existing
+  end
+  if existing and existing.name == "BaseUI_" .. key .. "_section" then
+    -- встроенную секцию не пересоздаём
+    return existing
+  end
+  local name = "SowUI_" .. key .. "_section"
+  local th = theme()
+  local section = Adjustable.Container:new({
+    name = name,
+    x = "0%", y = "0%", width = "100%", height = "0%",
+    dragOut = true,
+    padding = 10,
+    titleText = "&#9776; " .. (title or L.sectionTitles[key] or key),
+    titleTxtColor = th.accent,
+    titleFormat = "l8",
+    autoLoad = false,
+    autoSave = false,
+  }, BaseUI.container)
+  if not section then return nil end
+  section.sowuiKey = key
+  section.goInside = false
+  local rule = Geyser.Label:new({
+    name = name .. "_rule",
+    x = 0, y = 19, width = "100%", height = 1,
+    clickthrough = true,
+  }, section)
+  section.goInside = true
+  section.headerRule = rule
+  -- как BaseUI.trimSectionChrome: контент занимает место под заголовком
+  pcall(function()
+    section.Inside:move(0, 20)
+    section.Inside:resize("100%", "100%-20")
+  end)
+  if type(section.newCustomItem) == "function" then
+    section:newCustomItem("Back to the dock", function()
+      if type(BaseUI) == "table" and BaseUI.dockSection then BaseUI.dockSection(key) end
+    end)
+  end
+  C.styleSection(section, th)
+  BaseUI.sections[key] = section
+  U.sections[key] = section
+  U.sectionsByWindow[name] = section
+  return section
+end
+
+local function ensure_badges()
+  local section = U.sections.badges
+  local all = Adjustable and Adjustable.Container and Adjustable.Container.all
+  if not section or section.deleted or (all and all[section.name] ~= section) then
+    section = make_section("badges", "BADGES")
+  end
+  if not section then return nil end
+  BaseUI.sections.badges = section
+  U.sections.badges = section
+  U.sectionsByWindow[section.name] = section
+  ensure_badge_labels(section)
+  return section
+end
+
+function U.badgeLabelNames()
+  return { "botPanel", "mapperLabel", "assistLabel" }
+end
+
+function U.collect_badge_labels(section)
+  local labels = {}
+  for _, name in ipairs(U.badgeLabelNames()) do
+    local label = U.badgeLabels and U.badgeLabels[name]
+    if label and label.deleted then label = nil end
+    if not label then label = find_window_by_name(name) end
+    if label and not label.deleted then
+      labels[name] = label
+      U.badgeLabels[name] = label
+    end
+  end
+  return labels
+end
+
+ensure_badge_labels = function(section)
+  if not section or not section.Inside then return end
+  local labels = U.collect_badge_labels(section)
+  for name, label in pairs(labels) do
+    if label.container ~= section.Inside then
+      pcall(function() label:changeContainer(section.Inside) end)
+      U.badgesRaised = nil
+    end
+    U.badgeLabels[name] = label
+  end
+end
+
+local function place_label(label, parent, x, y, w, h)
+  if not label or not parent then return false end
+  local ax = (parent:get_x() or 0) + x
+  local ay = (parent:get_y() or 0) + y
+  local changed = false
+  if math.abs(label:get_x() - ax) > 0.6 or math.abs(label:get_y() - ay) > 0.6 then
+    label:move(px(x), px(y))
+    changed = true
+  end
+  if math.abs(label:get_width() - w) > 0.6 or math.abs(label:get_height() - h) > 0.6 then
+    label:resize(px(w), px(h))
+    changed = true
+  end
+  return changed
+end
+
+function U.badgesMetrics(insideW)
+  local cfg = (U.settings and U.settings.badges) or {}
+  local botMin = tonumber(cfg.bot_min_width) or 300
+  local gap = tonumber(cfg.gap) or 6
+  local mapW = tonumber(cfg.map_width) or 28
+  local assistW = tonumber(cfg.assist_width) or 24
+  local btnH = tonumber(cfg.button_height) or 24
+  local labelsW = mapW + gap + assistW
+  local single = (tonumber(insideW) or 0) >= botMin + gap + labelsW
+  return single, botMin, gap, labelsW, mapW, assistW, btnH
+end
+
+function U.layoutHeaderSection(key, section, insideW, totalH)
+  if key ~= "badges" or not section or not section.Inside then return end
+  ensure_badge_labels(section)
+  local labels = U.collect_badge_labels(section)
+  local bot = labels.botPanel
+  local mapLabel = labels.mapperLabel
+  local assist = labels.assistLabel
+  local parent = section.Inside
+  local contentW = (parent and parent:get_width()) or insideW
+  local contentH = (parent and parent:get_height()) or 68
+  local _, botMin, gap, labelsW, mapW, assistW, btnH = U.badgesMetrics(insideW)
+  -- фактический режим определяем по выданной высоте, чтобы не разойтись с
+  -- sectionHeaderHeight на границе порога
+  local single = contentH <= 45
+
+  for _, label in pairs(labels) do
+    if label.hidden then pcall(function() label:show() end) end
+  end
+
+  if single then
+    -- inline-block: серый botPanel занимает остаток строки, но не меньше
+    -- минимальной ширины; MAP и BOT стоят справа в той же строке
+    local botW = math.max(botMin, contentW - gap - labelsW)
+    if bot then place_label(bot, parent, 0, 0, botW, 40) end
+    local x = botW + gap
+    local y = math.max(0, math.floor((contentH - btnH) / 2 + 0.5))
+    if mapLabel then place_label(mapLabel, parent, x, y, mapW, btnH) end
+    if assist then place_label(assist, parent, x + mapW + gap, y, assistW, btnH) end
   else
-    local w = Geyser and Geyser.windowList and Geyser.windowList["SowMiniMap"]
-    if w then drop(w) end
+    if bot then place_label(bot, parent, 0, 0, contentW, 40) end
+    local y = math.max(42, contentH - btnH)
+    local x0 = math.max(0, contentW - labelsW)
+    if mapLabel then place_label(mapLabel, parent, x0, y, mapW, btnH) end
+    if assist then place_label(assist, parent, x0 + mapW + gap, y, assistW, btnH) end
   end
-  sowui.minimapContainer, sowui.minimapHeader, sowui.minimapPane = nil, nil, nil
-end
-
-local function minimap_height()
-  return CFG.minimap_content_h + CFG.minimap_header_h + CFG.minimap_pad + CFG.minimap_bottom
-end
-
-local function ensure_minimap(M)
-  local MM = sowui.minimap
-  local c = sowui.minimapContainer
-  if c and not c.deleted and sowui.minimapPane and MM and MM.visible and MM.stage then
-    return place_at(c, CFG.minimap_x, CFG.minimap_y, CFG.minimap_w, minimap_height())
-  end
-
-  drop_minimap()
-  if not (Adjustable and Adjustable.Container and Geyser and Geyser.MiniConsole) then
-    return false
-  end
-
-  local total_h = minimap_height()
-  local x, y = CFG.minimap_x, CFG.minimap_y
-  local ok, res = pcall(function()
-    local cont = Adjustable.Container:new({
-      name = "SowMiniMap",
-      autoSave = false,
-      autoLoad = false,
-      padding = CFG.minimap_pad,
-      titleText = "MINI MAP",
-      x = px(x),
-      y = px(y),
-      width = px(CFG.minimap_w),
-      height = px(total_h),
-    })
-    -- намеренно не attachToBorder: окно плавает поверх основного вывода
-    pcall(function() cont:lockContainer("standard") end)
-
-    local header = Geyser.Label:new({
-      name = "SowMiniMapHeader",
-      x = 4, y = 0, width = "-4", height = 16,
-      fontSize = 10, color = "#17110D",
-    }, cont)
-    pcall(function() header:setBold(true) end)
-    pcall(function() header:echo("MINI MAP", "#E8842A", "b") end)
-    header:setStyleSheet([[
-  background-color: #17110D;
-  color: #E8842A;
-  letter-spacing: 2px;
-  qproperty-alignment: AlignLeft|AlignVCenter;
-]])
-    local pane = Geyser.Container:new({
-      name = "SowMiniMapPane",
-      x = 4, y = CFG.minimap_header_h, width = "-4", height = "-2",
-    }, cont)
-
-    local function make_console(name, hidden)
-      local mc = Geyser.MiniConsole:new({
-        name = name,
-        x = 0, y = 0, width = "100%", height = "100%",
-        fontSize = CFG.minimap_font_size,
-        wrapAt = 200,
-        scrolling = false,
-        scrollBar = false,
-        color = "#0f1115",
-        hidden = hidden,
-      }, pane)
-      if not mc then
-        error("не удалось создать MiniConsole " .. name)
+  -- один раз выставляем z-order: родитель botPanel не должен оказаться поверх
+  -- своих дочерних подписей botPanelLeft/botPanelRight
+  if not U.badgesRaised then
+    U.badgesRaised = true
+    if bot then
+      pcall(function() bot:raise() end)
+      for _, child in pairs(bot.windowList or {}) do
+        pcall(function() child:raise() end)
       end
-      pcall(function() mc:setFontSize(CFG.minimap_font_size) end)
-      for _, font in ipairs({"Ubuntu Mono", "DejaVu Sans Mono", "Liberation Mono"}) do
-        local okf, applied = pcall(function() return mc:setFont(font) end)
+    end
+    if mapLabel then pcall(function() mapLabel:raise() end) end
+    if assist then pcall(function() assist:raise() end) end
+  end
+end
+
+function U.sectionHeaderHeight(key, insideW)
+  if key == "badges" then
+    local single, _, _, _, _, _, btnH = U.badgesMetrics(insideW)
+    return 20 + (single and 40 or (40 + 4 + btnH))
+  end
+  if key == "minimap" then
+    return 20 + (U.settings and U.settings.minimap.content_height or 230)
+  end
+  return 80
+end
+
+-- ------------------------------------------------------------- миникарта
+
+local function delete_minimap_windows()
+  destroy_by_name("SowMiniMap")
+  destroy_by_name("SowMiniMapPane")
+  destroy_by_name("SowMiniMapConsole")
+  destroy_by_name("SowMiniMapStage")
+  U.minimapFloat = nil
+  U.minimapPane = nil
+  U.minimapVisible = nil
+  U.minimapStage = nil
+  U.floatRaised = nil
+  if U.minimapSection and not U.minimapSection.deleted then
+    delete_window(U.minimapSection)
+  end
+  if type(BaseUI) == "table" and BaseUI.sections then BaseUI.sections.minimap = nil end
+  U.sections.minimap = nil
+  if U.minimapSection then
+    U.sectionsByWindow[U.minimapSection.name] = nil
+  end
+  U.minimapSection = nil
+end
+
+function U.minimapFontSize()
+  local ok, fs = pcall(getFontSize, "main")
+  fs = ok and tonumber(fs) or 15
+  return math.max(6, math.min(32, math.floor(fs - 2)))
+end
+
+function U.minimapFont()
+  local ok, font = pcall(getFont, "main")
+  if ok and type(font) == "string" and font ~= "" then return font end
+  return "Ubuntu Mono"
+end
+
+local function create_minimap_content(container)
+  local parent = container and (container.Inside or container)
+  if not parent then return false end
+  local mm = U.settings.minimap
+  local fs = U.minimapFontSize()
+  local mmFont = U.minimapFont()
+  mm.font_size = fs
+  local pane = Geyser.Container:new({
+    name = "SowMiniMapPane",
+    x = 0, y = 0, width = "100%", height = "100%",
+  }, parent)
+  if not pane then return false end
+  local function make_console(name, hidden)
+    local mc = Geyser.MiniConsole:new({
+      name = name,
+      x = 0, y = 0, width = "100%", height = "100%",
+      fontSize = fs,
+      wrapAt = 200,
+      scrolling = false,
+      scrollBar = false,
+      color = theme().panel,
+      hidden = hidden,
+    }, pane)
+    if not mc then error("не удалось создать MiniConsole " .. name) end
+    local fontOk = false
+    pcall(function() fontOk = mc:setFont(mmFont) end)
+    if not fontOk then
+      for _, fallback in ipairs({"Ubuntu Mono", "DejaVu Sans Mono", "Liberation Mono"}) do
+        local okf, applied = pcall(function() return mc:setFont(fallback) end)
         if okf and applied then break end
       end
-      pcall(function() mc:setWrap(200) end)
-      pcall(function() mc:disableScrollBar() end)
-      pcall(function() mc:disableCommandLine() end)
-      return mc
     end
-    local visible = make_console("SowMiniMapConsole", false)
-    local stage = make_console("SowMiniMapStage", true)
-    sowui.minimapContainer, sowui.minimapHeader, sowui.minimapPane = cont, header, pane
-    if MM and type(MM.attach) == "function" then
-      MM.attach(cont, header, pane, visible, stage)
-    end
-    return true
-  end)
-  if not ok or not res then
-    if not ok then warn_once(res) end
-    return false
+    pcall(function() mc:setFontSize(fs) end)
+    pcall(function() mc:setWrap(200) end)
+    pcall(function() mc:disableScrollBar() end)
+    pcall(function() mc:disableCommandLine() end)
+    return mc
   end
-  pcall(function() sowui.minimapContainer:lockContainer("standard") end)
-  place_at(sowui.minimapContainer, x, y, CFG.minimap_w, total_h)
+  local visible, stage = make_console("SowMiniMapConsole", false), make_console("SowMiniMapStage", true)
+  U.minimapPane, U.minimapVisible, U.minimapStage = pane, visible, stage
+  local MM = sowui.minimap
+  if MM and type(MM.attach) == "function" then
+    MM.attach(container, nil, pane, visible, stage)
+  end
+  if MM then MM.remove_from_main = mm.remove_from_main == true end
   return true
 end
 
-local function ensure_map(M)
-  local all = Adjustable and Adjustable.Container and Adjustable.Container.all or {}
-  local c = sowui.mapContainer
-  if sowui.mapWidget and sowui.mapHeader and c and all["SowMapRight"] == c and not c.deleted then
-    place(c, M, M.W, M.mapY, M.W, M.mapH)
-    if c.attached ~= "right" then
-      pcall(function() c:attachToBorder("right") end)
-    end
-    pcall(function() c:lockContainer("standard") end)
-    return true
+function U.style_minimap_container(container, th, floating)
+  if not container then return end
+  th = th or theme()
+  local css
+  if floating then
+    css = string.format(
+      "background-color: %s; border: 1px solid %s; border-radius: 6px; padding-left: 2px; qproperty-alignment: 'AlignLeft | AlignTop';",
+      th.bg, th.border)
+  else
+    css = "background-color: transparent; border: 0px; padding-left: 2px; qproperty-alignment: 'AlignLeft | AlignTop';"
   end
-
-  -- generic_mapper инициализирует map.configs на sysLoadEvent; до этого
-  -- создавать Geyser.Mapper нельзя — mapOpenEvent упадёт на map.configs == nil
-  if type(map) == "table" and type(map.eventHandler) == "function" and
-     map.configs == nil then
-    return false
+  local buttonCss = string.format(
+    "QLabel{ border-color: %s; background-color: %s; } QLabel::hover{ background-color: %s; }",
+    th.border, th.bg, th.hover)
+  container.adjLabelstyle = css
+  pcall(function() container.adjLabel:setStyleSheet(css) end)
+  container.buttonstyle = buttonCss
+  if container.exitLabel then pcall(function() container.exitLabel:setStyleSheet(buttonCss) end) end
+  if container.minimizeLabel then pcall(function() container.minimizeLabel:setStyleSheet(buttonCss) end) end
+  container.titleTxtColor = th.accent
+  container.titleFormat = "l8"
+  pcall(function() container:setTitle("&#9776; MINI MAP", th.accent, "l8") end)
+  if container.headerRule then
+    pcall(function() container.headerRule:setStyleSheet("background-color: " .. th.borderSoft .. "; border: 0px;") end)
   end
+end
 
-  drop_map()
-  if not (Adjustable and Adjustable.Container and Geyser and Geyser.Mapper) then
-    return false
-  end
-
-  local ok, res = pcall(function()
-    local cont = Adjustable.Container:new({
-      name = "SowMapRight",
-      autoSave = false,
+local function create_floating_minimap()
+  delete_minimap_windows()
+  local mm = U.settings.minimap
+  local th = theme()
+  local ok, cont = pcall(function()
+    return Adjustable.Container:new({
+      name = "SowMiniMap",
+      x = "0px", y = "0px",
+      width = px(mm.width), height = px(mm.height),
+      padding = 10,
+      titleText = "&#9776; MINI MAP",
+      titleTxtColor = th.accent,
+      titleFormat = "l8",
       autoLoad = false,
-      padding = 2,
-      attachedMargin = 5,
-      titleText = "Map",
-      x = "-" .. tostring(M.W) .. "px",
-      y = px(M.mapY),
-      width = px(M.W),
-      height = px(M.mapH),
+      autoSave = false,
     })
-    pcall(function() cont:attachToBorder("right") end)
-    pcall(function() cont:lockContainer("standard") end)
-    -- плашка MAP над картой — как PhoenixMapHeader из PhoenixMUD
-    local header = Geyser.Label:new({
-      name = "SowMapRightHeader",
-      x = 4, y = 0, width = "-8", height = 16,
-      fontSize = 10, color = "#17110D",
-    }, cont)
-    pcall(function() header:setBold(true) end)
-    pcall(function() header:echo("MAP", "#E8842A", "b") end)
-    header:setStyleSheet([[
-  background-color: #17110D;
-  color: #E8842A;
-  letter-spacing: 2px;
-  qproperty-alignment: AlignLeft|AlignVCenter;
-]])
-    local pane = Geyser.Container:new({
-      name = "SowMapRightPane",
-      x = 4, y = 18, width = "-8", height = "-2",
-    }, cont)
-    local widget = Geyser.Mapper:new({
-      name = "SowMapRightWidget",
-      embedded = true,
-      x = 0, y = 0, width = "100%", height = "100%",
-    }, pane)
-    pcall(function() setConfig("mapperPanelVisible", false) end)
-    sowui.mapContainer, sowui.mapWidget, sowui.mapHeader = cont, widget, header
-    return true
   end)
-  if not ok or not res then
-    if not ok then warn_once(res) end
-    return false
-  end
-  pcall(function() sowui.mapContainer:attachToBorder("right") end)
-  pcall(function() sowui.mapContainer:lockContainer("standard") end)
+  if not ok or not cont then return false end
+  U.minimapFloat = cont
+  U.style_minimap_container(cont, th, true)
+  -- Inside оставляем в штатных полях Adjustable (padding=10): по краям остаётся
+  -- рамка, за которую окно можно тянуть мышкой для ресайза
+  if not create_minimap_content(cont) then return false end
   return true
 end
 
--- основной консоль занимает ширину окна минус правый борт; подгоняем перенос
--- строк под фактическое число колонок, иначе текст уходит под чат/карту
-local function sync_main_wrap()
+local function create_docked_minimap()
+  delete_minimap_windows()
+  local section = make_section("minimap", "MINI MAP")
+  if not section then return false end
+  U.minimapSection = section
+  U.style_minimap_container(section, theme(), false)
+  if not create_minimap_content(section) then return false end
+  return true
+end
+
+function U.ensure_minimap_mode()
+  local docked = L.minimapDocked(U.settings)
+  local mode = docked and "dock" or "float"
+  local adjAll = Adjustable and Adjustable.Container and Adjustable.Container.all
+  local float_ok = U.minimapFloat and not U.minimapFloat.deleted and
+    (not adjAll or adjAll["SowMiniMap"] == U.minimapFloat)
+  local dock_ok = U.minimapSection and not U.minimapSection.deleted and
+    (not adjAll or adjAll[U.minimapSection.name] == U.minimapSection)
+  if U.minimapMode ~= mode or (mode == "float" and not float_ok) or
+     (mode == "dock" and not dock_ok) then
+    if mode == "float" then
+      if not create_floating_minimap() then warn("не удалось создать плавающую миникарту") end
+    else
+      if not create_docked_minimap() then warn("не удалось создать секцию миникарты") end
+    end
+    U.minimapMode = mode
+  end
+  local MM = sowui.minimap
+  if MM then MM.remove_from_main = U.settings.minimap.remove_from_main == true end
+  if mode == "dock" and U.minimapSection and BaseUI and BaseUI.sections then
+    BaseUI.sections.minimap = U.minimapSection
+    U.sections.minimap = U.minimapSection
+    U.sectionsByWindow[U.minimapSection.name] = U.minimapSection
+  end
+end
+
+function U.syncFloatingMinimap(winW, winH, rightPx)
+  if U.minimapMode ~= "float" or not U.minimapFloat or U.minimapFloat.deleted then return end
+  local adjAll = Adjustable and Adjustable.Container and Adjustable.Container.all
+  if adjAll and adjAll["SowMiniMap"] ~= U.minimapFloat then return end
+  local mm = U.settings.minimap
+  local width, height = mm.width, mm.height
+  local f = U.minimapFloat
+  if math.abs(f:get_width() - width) > 0.6 or math.abs(f:get_height() - height) > 0.6 then
+    f:resize(px(width), px(height))
+  end
+  local x, y = L.anchorFloatingMinimap(winW, winH, rightPx or 0, width, height, mm.margin)
+  if mm.anchored == false and tonumber(mm.x) and tonumber(mm.y) then
+    x = math.max(0, math.min(math.max(0, (tonumber(winW) or 0) - width), tonumber(mm.x)))
+    y = math.max(0, math.min(math.max(0, (tonumber(winH) or 0) - height), tonumber(mm.y)))
+  end
+  if math.abs(f:get_x() - x) > 0.6 or math.abs(f:get_y() - y) > 0.6 then
+    f:move(px(x), px(y))
+  end
+  if f.hidden then f:show() end
+  if not U.floatRaised then
+    U.floatRaised = true
+    pcall(function() f:raise() end)
+  end
+end
+
+function U.hideFloating()
+  if U.minimapFloat and not U.minimapFloat.deleted then
+    pcall(function() U.minimapFloat:hide() end)
+  end
+end
+
+-- ------------------------------------------------------------- секции и стиль
+
+local function remove_vitals()
+  if type(BaseUI) ~= "table" then return end
+  local vitals = BaseUI.sections and BaseUI.sections.vitals
+  if vitals then
+    pcall(function() if type(vitals.deleteSaveFile) == "function" then vitals:deleteSaveFile() end end)
+    delete_window(vitals)
+    BaseUI.sections.vitals = nil
+  end
+  if BaseUI.gauges then
+    for _, gauge in pairs(BaseUI.gauges) do
+      if type(gauge) == "table" then
+        delete_window(gauge.back)
+        delete_window(gauge.text)
+        delete_window(gauge)
+      end
+    end
+    BaseUI.gauges = {}
+  end
+  BaseUI.usedGaugeSlots = 0
+  BaseUI.placedGaugeSlots = 0
+  U.sections.vitals = nil
+end
+
+local function replace_baseui_chat()
+  if type(BaseUI) ~= "table" then return end
+  pcall(disableTrigger, "Mudlet base UI chat capture")
+  if BaseUI.chats then
+    for _, console in pairs(BaseUI.chats) do delete_window(console) end
+  end
+  if BaseUI.chatTabLabels then
+    for _, label in pairs(BaseUI.chatTabLabels) do delete_window(label) end
+  end
+  BaseUI.chats = {}
+  BaseUI.chatTabLabels = {}
+  BaseUI.chat = nil
+  local section = BaseUI.sections and BaseUI.sections.chat
+  if section and section.Inside then
+    -- на случай если у секции остались чужие дети от BaseUI-чата
+    local kids = {}
+    for _, w in pairs(section.Inside.windowList or {}) do kids[#kids + 1] = w end
+    for _, w in ipairs(kids) do
+      local n = w.name or ""
+      if n:match("^BaseUI_chat_") or n:match("^BaseUI_tab_") then
+        delete_window(w)
+      end
+    end
+  end
+end
+
+function U.styleAll()
+  if type(BaseUI) ~= "table" then return end
+  local th = theme()
+  if U.sections.badges and not U.sections.badges.deleted then
+    C.styleSection(U.sections.badges, th)
+  end
+  if U.sections.minimap and not U.sections.minimap.deleted then
+    C.styleSection(U.sections.minimap, th)
+    U.style_minimap_container(U.sections.minimap, th, false)
+  end
+  if U.minimapFloat and not U.minimapFloat.deleted then
+    U.style_minimap_container(U.minimapFloat, th, true)
+  end
+  if C.docks and C.docks.left and C.docks.left.container then
+    C.styleDock(C.docks.left.container, th)
+  end
+  if Chat and type(Chat.style) == "function" then pcall(Chat.style, Chat, th) end
+  if C and type(C.restyleSplitters) == "function" then pcall(C.restyleSplitters) end
+  if Bot and type(Bot.panelUpdate) == "function" then pcall(Bot.panelUpdate, true) end
+  local mmFs = U.minimapFontSize()
+  local mmFont = U.minimapFont()
+  if U.settings and U.settings.minimap and U.settings.minimap.font_size ~= mmFs then
+    U.settings.minimap.font_size = mmFs
+  end
+  for _, name in ipairs({"SowMiniMapConsole", "SowMiniMapStage"}) do
+    local w = find_window_by_name(name)
+    if w then
+      local r, g, b, a = parse_hex(th.panel, 255)
+      pcall(function() setBackgroundColor(name, r, g, b, a) end)
+      local curFont = nil
+      pcall(function() curFont = getFont(name) end)
+      if curFont ~= mmFont then pcall(function() w:setFont(mmFont) end) end
+      local cur = nil
+      pcall(function() cur = w:getFontSize() end)
+      if tonumber(cur) ~= mmFs then pcall(function() w:setFontSize(mmFs) end) end
+    end
+  end
+end
+
+function U.refitSection(section)
+  if not section then return false end
+  for _, key in ipairs(L.sectionKeys) do
+    if U.sections[key] == section or (BaseUI and BaseUI.sections and BaseUI.sections[key] == section) then
+      return true
+    end
+  end
+  return false
+end
+
+function U.columnForSection(key)
+  local side, where, colIndex = L.findSection(U.settings, key)
+  if not side then return nil end
+  if where == "header" then return C.dockInside(side) end
+  local col = U.settings[side].columns[colIndex]
+  if not col then return nil end
+  return C.columnTarget(side, col.id) or C.dockInside(side)
+end
+
+function U.ensure_sections()
+  if type(BaseUI) ~= "table" or not BaseUI.container then return end
+  U.sections.map = BaseUI.sections and BaseUI.sections.map
+  U.sections.chat = BaseUI.sections and BaseUI.sections.chat
+  if U.sections.map then U.sectionsByWindow[U.sections.map.name] = U.sections.map end
+  if U.sections.chat then U.sectionsByWindow[U.sections.chat.name] = U.sections.chat end
+  ensure_badges()
+  U.ensure_minimap_mode()
+end
+
+function U.applyLayout()
+  if U.applying then return end
+  if type(BaseUI) ~= "table" or not BaseUI.container or not U.ready then return end
+  U.applying = true
+  local ok, err = pcall(function()
+    U.ensure_sections()
+    if C.attached then C.layout() end
+  end)
+  U.applying = false
+  local okw, w, h = pcall(getMainWindowSize)
+  if okw and tonumber(w) and tonumber(h) then
+    U.lastWinW, U.lastWinH = tonumber(w), tonumber(h)
+  end
+  if not ok then warn(err) end
+end
+
+function U.syncMainWrap()
   local ok, cols = pcall(getColumnCount, "main")
   cols = tonumber(cols)
   if not ok or not cols or cols <= 0 then return end
@@ -394,42 +829,487 @@ local function sync_main_wrap()
   end
 end
 
-local function apply_all()
-  local M = metrics()
-  local labelsOk = apply_labels(M)
-  local chatOk = apply_chat(M)
-  local mapOk = ensure_map(M)
-  local minimapOk = ensure_minimap(M)
-  sync_main_wrap()
-  return labelsOk and chatOk and mapOk and minimapOk
+function U.raiseContent()
+  if type(BaseUI) ~= "table" or not BaseUI.container then return end
+  local c = BaseUI.container
+  -- фон-заголовок дока уводим под контент, чтобы он не перехватывал мышь
+  if c.adjLabel then pcall(function() c.adjLabel:raise() end) end
+  for _, btn in ipairs({BaseUI.paletteButton, BaseUI.pictureButton, c.exitLabel, c.minimizeLabel}) do
+    if btn and type(btn.raise) == "function" then pcall(function() btn:raise() end) end
+  end
+  if c.Inside and type(c.Inside.raiseAll) == "function" then
+    pcall(function() c.Inside:raiseAll() end)
+  end
+  -- вытащенные наружу секции тоже поднимаем поверх
+  for _, key in ipairs(L.sectionKeys) do
+    local sec = U.sections[key]
+    if sec and sec.draggedOut and not sec.deleted then
+      pcall(function() sec:raiseAll() end)
+    end
+  end
 end
 
-local function run_apply()
-  if sowui.applying then return true end
-  sowui.applying = true
-  local ok, res = pcall(apply_all)
-  sowui.applying = false
+function U.afterBuild()
+  if type(BaseUI) ~= "table" or not BaseUI.container then return end
+  if U.ready and U.attachedTo == BaseUI.container then
+    U.applyLayout()
+    return
+  end
+  U.attachedTo = BaseUI.container
+  U.ready = true
+  U.needRaise = true
+  remove_vitals()
+  replace_baseui_chat()
+  U.sections.map = BaseUI.sections.map
+  U.sections.chat = BaseUI.sections.chat
+  if U.sections.map then U.sectionsByWindow[U.sections.map.name] = U.sections.map end
+  if U.sections.chat then
+    U.sectionsByWindow[U.sections.chat.name] = U.sections.chat
+    if Chat and type(Chat.configure) == "function" then
+      pcall(Chat.configure, Chat, U.settings.chat)
+    end
+    if Chat and type(Chat.attach) == "function" then
+      pcall(Chat.attach, Chat, U.sections.chat)
+    end
+  end
+  ensure_badges()
+  U.ensure_minimap_mode()
+  -- если у профиля собственный фон, BaseUI не красит его темой; один раз
+  -- усыновляем текущий цвет и применяем текущую тему, дальше работает штатно
+  if type(BaseUI) == "table" and type(BaseUI.consoleTintIsOurs) == "function"
+     and not BaseUI.consoleTintIsOurs() then
+    local r, g, b, a = getBackgroundColor("main")
+    BaseUI.settings.consoleTint = { r or 0, g or 0, b or 0, a or 255 }
+    if type(BaseUI.setTheme) == "function" then
+      pcall(BaseUI.setTheme, BaseUI.themeName or "midnight", true)
+    end
+  end
+  U.styleAll()
+  U.applyLayout()
+end
+
+function U.beforeAttach()
+  -- на случай если старые окна остались после перезагрузки
+  replace_baseui_chat()
+end
+
+function U.onReposition(name, width, height, x, y)
+  -- пользователь тянет за штатную рамку Adjustable.Container (заголовок дока):
+  -- сохраняем новую ширину дока и сразу применяем раскладку, иначе следующий
+  -- layout вернёт старую ширину и изменение «отскочит»
+  if name == "BaseUI" or name == "SowUILeftDock" then
+    local w = tonumber(width)
+    if not w then return end
+    local ok, winW = pcall(getMainWindowSize)
+    winW = tonumber(winW) or 1458
+    local frac = math.max(0.10, math.min(0.70, w / math.max(1, winW)))
+    if name == "BaseUI" then
+      U.settings.right_width = frac
+    else
+      U.settings.left_width = frac
+    end
+    U.persist()
+    U.applyLayout()
+    return
+  end
+  if name == "SowMiniMap" and U.minimapMode == "float" and U.minimapFloat then
+    local w = tonumber(width) or U.minimapFloat:get_width()
+    local h = tonumber(height) or U.minimapFloat:get_height()
+    local mx, my = tonumber(x), tonumber(y)
+    U.settings.minimap.width = math.max(120, math.min(800, math.floor((tonumber(w) or 248) + 0.5)))
+    U.settings.minimap.height = math.max(80, math.min(800, math.floor((tonumber(h) or 260) + 0.5)))
+    if mx and my then
+      U.settings.minimap.anchored = false
+      U.settings.minimap.x = math.floor(mx + 0.5)
+      U.settings.minimap.y = math.floor(my + 0.5)
+    end
+    U.persist()
+    U.applyLayout()
+    return
+  end
+  if U.sectionsByWindow[name] then
+    U.applyLayout()
+  end
+end
+
+-- ------------------------------------------------------------- команды
+
+local function remove_section_config(settings, key)
+  for _, side in ipairs({"right", "left"}) do
+    local dock = settings[side]
+    for i = #dock.header, 1, -1 do
+      if dock.header[i] == key then table.remove(dock.header, i) end
+    end
+    for ci = #dock.columns, 1, -1 do
+      local col = dock.columns[ci]
+      for i = #col.sections, 1, -1 do
+        if col.sections[i].key == key then table.remove(col.sections, i) end
+      end
+      if #col.sections == 0 and #dock.columns > 1 then
+        table.remove(dock.columns, ci)
+      end
+    end
+    if #dock.columns == 0 and side == "right" then
+      -- правый док не должен оставаться пустым: normalize вернёт chat/map
+    end
+  end
+end
+
+local function set_col_width(settings, side, index, percent)
+  local dock = settings[side]
+  local col = dock and dock.columns[index]
+  if not col then return false end
+  local w = math.max(10, math.min(90, tonumber(percent) or 50)) / 100
+  local others = 0
+  for i, c in ipairs(dock.columns) do
+    if i ~= index then others = others + c.width end
+  end
+  if others <= 0 then
+    col.width = 1
+    return true
+  end
+  local remain = 1 - w
+  col.width = w
+  for i, c in ipairs(dock.columns) do
+    if i ~= index then c.width = remain * c.width / others end
+  end
+  return true
+end
+
+function U.command(cmd, rest)
+  cmd = tostring(cmd or ""):lower()
+  rest = tostring(rest or ""):trim()
+  if cmd == "" then
+    local s = U.settings or L.normalize(nil)
+    local parts = {}
+    for _, side in ipairs({"right", "left"}) do
+      local cols = {}
+      for _, col in ipairs(s[side].columns) do
+        local secs = {}
+        for _, item in ipairs(col.sections) do secs[#secs + 1] = item.key end
+        cols[#cols + 1] = col.id .. "[" .. table.concat(secs, ",") .. "]"
+      end
+      parts[#parts + 1] = string.format("%s %d%%: %s", side,
+        math.floor(s[side == "right" and "right_width" or "left_width"] * 100 + 0.5),
+        #s[side].columns > 0 and table.concat(cols, " | ") or "—")
+    end
+    emit("sowui: " .. table.concat(parts, "; ") .. "; minimap=" ..
+      (L.minimapDocked(s) and "dock" or "float"))
+    emit("<yellow>sowui reset<reset> | <yellow>sowui width right|left N<reset> | <yellow>sowui minimap float|anchor<reset> | " ..
+      "<yellow>sowui minimap dock [right|left] [col]<reset>")
+    emit("<yellow>sowui movecol right|left I left|right<reset> | <yellow>sowui move chat|map|badges|minimap right|left col|header<reset> | <yellow>sowui colwidth side I N<reset>")
+    emit("<yellow>sowui newcol right|left section<reset> | <yellow>sowui delcol right|left I<reset> | <yellow>sowui reload<reset>")
+    return
+  end
+  if cmd == "reset" then
+    U.settings = L.normalize(L.defaults())
+    U.persist()
+    if Chat and type(Chat.configure) == "function" then pcall(Chat.configure, Chat, U.settings.chat) end
+    U.applyLayout()
+    emit("sowui: раскладка сброшена по умолчанию")
+    return
+  end
+  if cmd == "reload" then
+    local old = U.settings
+    U.settings = L.normalize(sowvar and sowvar.sowui or old)
+    U.persist()
+    if Chat and type(Chat.configure) == "function" then pcall(Chat.configure, Chat, U.settings.chat) end
+    U.applyLayout()
+    emit("sowui: настройки перечитаны")
+    return
+  end
+  if cmd == "width" then
+    local side, pct = rest:match("^(%a+)%s+(%d+%.?%d*)%%?$")
+    side = side and side:lower() or nil
+    if not side or (side ~= "right" and side ~= "left") then
+      emit("sowui width right|left N"); return
+    end
+    local frac = math.max(0.10, math.min(0.70, (tonumber(pct) or 25) / 100))
+    U.settings[side == "right" and "right_width" or "left_width"] = frac
+    U.persist()
+    U.applyLayout()
+    emit(string.format("sowui: ширина %s — %d%%", side, math.floor(frac * 100 + 0.5)))
+    return
+  end
+  if cmd == "minimap" then
+    local action, a, b = rest:lower():match("^(%a+)%s*(%a*)%s*(%d*)$")
+    if action == "float" then
+      remove_section_config(U.settings, "minimap")
+      U.settings = L.normalize(U.settings)
+      U.settings.minimap.anchored = true
+      U.persist()
+      U.applyLayout()
+      emit("sowui: миникарта плавает")
+      return
+    elseif action == "anchor" then
+      U.settings.minimap.anchored = true
+      U.settings.minimap.x = nil
+      U.settings.minimap.y = nil
+      U.persist()
+      U.applyLayout()
+      emit("sowui: миникарта прижата к правому доку")
+      return
+    elseif action == "dock" then
+      local side = (a == "left") and "left" or "right"
+      local colIndex = tonumber(b)
+      remove_section_config(U.settings, "minimap")
+      local dock = U.settings[side]
+      if colIndex and dock.columns[colIndex] then
+        local col = dock.columns[colIndex]
+        col.sections[#col.sections + 1] = { key = "minimap", weight = 0.35 }
+      else
+        local id = "minimap"
+        local n = 2
+        local exists = true
+        while exists do
+          exists = false
+          for _, c in ipairs(dock.columns) do
+            if c.id == id then exists = true break end
+          end
+          if exists then id = "minimap_" .. n; n = n + 1 end
+        end
+        if #dock.columns == 0 then
+          dock.columns[1] = {
+            id = id, width = 1,
+            sections = { { key = "minimap", weight = 1 } },
+          }
+        else
+          -- встраиваем миникарту второй колонкой: при нехватке места
+          -- расширяем док, чтобы мини-карта не сжалась ниже своей ширины
+          local winW = 1458
+          local okw, ww = pcall(getMainWindowSize)
+          if okw and tonumber(ww) and tonumber(ww) > 0 then winW = tonumber(ww) end
+          local widthKey = side == "right" and "right_width" or "left_width"
+          local minMapW = U.settings.minimap.width
+          local mainMin = 200
+          local neededInner = minMapW + #dock.columns * mainMin
+          local dockPx = U.settings[widthKey] * winW
+          if dockPx - 20 < neededInner then
+            dockPx = neededInner + 20
+            U.settings[widthKey] = math.max(0.10, math.min(0.70, dockPx / winW))
+          end
+          local innerW = math.max(1, U.settings[widthKey] * winW - 20)
+          local mapFrac = math.max(0.2, math.min(0.75, minMapW / innerW))
+          local existingTotal = 0
+          for _, c in ipairs(dock.columns) do existingTotal = existingTotal + c.width end
+          if existingTotal <= 0 then existingTotal = #dock.columns end
+          for _, c in ipairs(dock.columns) do
+            c.width = (c.width / existingTotal) * (1 - mapFrac)
+          end
+          dock.columns[#dock.columns + 1] = {
+            id = id, width = mapFrac,
+            sections = { { key = "minimap", weight = 1 } },
+          }
+        end
+      end
+      U.settings = L.normalize(U.settings)
+      U.persist()
+      U.applyLayout()
+      emit("sowui: миникарта встроена в " .. side .. " док")
+      return
+    else
+      emit("sowui minimap float|dock [right|left] [col]")
+      return
+    end
+  end
+  if cmd == "movecol" then
+    local side, idx, target = rest:lower():match("^(%a+)%s+(%d+)%s+(%a+)$")
+    idx = tonumber(idx)
+    if not side or not idx or not target or (target ~= "left" and target ~= "right") or target == side then
+      emit("sowui movecol right|left I left|right"); return
+    end
+    if L.moveColumn(U.settings, side, idx, target) then
+      -- если в целевом доке была только пустая заглушка, normalize упорядочит
+      U.settings = L.normalize(U.settings)
+      U.persist()
+      U.applyLayout()
+      emit("sowui: колонка перенесена")
+    else
+      emit("sowui: не удалось перенести колонку")
+    end
+    return
+  end
+  if cmd == "move" then
+    local key, side, col = rest:lower():match("^(%a+)%s+(%a+)%s+(%w+)$")
+    if not key or not side or not (side == "right" or side == "left") then
+      emit("sowui move chat|map|badges|minimap right|left col|header"); return
+    end
+    local targetCol = col == "header" and "header" or tonumber(col)
+    if targetCol ~= "header" and not targetCol then
+      emit("sowui move ... col|header (номер колонки или header)"); return
+    end
+    if not L.moveSection(U.settings, key, side, targetCol) then
+      emit("sowui: не удалось перенести секцию"); return
+    end
+    U.settings = L.normalize(U.settings)
+    U.persist()
+    U.applyLayout()
+    emit("sowui: секция " .. key .. " перенесена")
+    return
+  end
+  if cmd == "colwidth" then
+    local side, idx, pct = rest:lower():match("^(%a+)%s+(%d+)%s+(%d+%.?%d*)%%?$")
+    if not side or (side ~= "right" and side ~= "left") or not tonumber(idx) or
+       not set_col_width(U.settings, side, tonumber(idx), tonumber(pct)) then
+      emit("sowui colwidth right|left I N"); return
+    end
+    U.persist()
+    U.applyLayout()
+    emit("sowui: ширина колонки изменена")
+    return
+  end
+  if cmd == "newcol" then
+    local side, key = rest:lower():match("^(%a+)%s+(%a+)$")
+    if not side or (side ~= "right" and side ~= "left") or not L.allowedSections[key] then
+      emit("sowui newcol right|left chat|map|badges|minimap"); return
+    end
+    remove_section_config(U.settings, key)
+    local dock = U.settings[side]
+    local id, n, exists = key, 2, true
+    while exists do
+      exists = false
+      for _, c in ipairs(dock.columns) do
+        if c.id == id then exists = true break end
+      end
+      if exists then id = key .. "_" .. n; n = n + 1 end
+    end
+    if #dock.columns == 0 then
+      dock.columns[1] = { id = id, width = 1, sections = { { key = key, weight = 1 } } }
+    else
+      for _, c in ipairs(dock.columns) do c.width = c.width * 0.6 end
+      dock.columns[#dock.columns + 1] = {
+        id = id, width = 0.4,
+        sections = { { key = key, weight = 1 } },
+      }
+    end
+    U.settings = L.normalize(U.settings)
+    U.persist()
+    U.applyLayout()
+    emit("sowui: создана колонка " .. id .. " с секцией " .. key)
+    return
+  end
+  if cmd == "delcol" then
+    local side, idx = rest:lower():match("^(%a+)%s+(%d+)$")
+    if not side or (side ~= "right" and side ~= "left") or not tonumber(idx) or
+       not L.removeColumn(U.settings, side, tonumber(idx)) then
+      emit("sowui delcol right|left I (в доке должна остаться хотя бы одна колонка)"); return
+    end
+    U.settings = L.normalize(U.settings)
+    U.persist()
+    U.applyLayout()
+    emit("sowui: колонка удалена")
+    return
+  end
+  emit("sowui: неизвестная команда '" .. cmd .. "' (sowui для справки)")
+end
+
+-- ------------------------------------------------------------- запуск
+
+function U.tryAttach(attempt)
+  if U.gen ~= sowui.ui.gen then return end
+  if type(BaseUI) ~= "table" then
+    if (attempt or 0) < 240 then
+      local id
+      id = tempTimer(0.25, function()
+        U.timers[id] = nil
+        U.tryAttach((attempt or 0) + 1)
+      end)
+      U.timers[id] = true
+    end
+    return
+  end
+  if U.ready and U.attachedTo == BaseUI.container and C.attached then
+    U.applyLayout()
+    return
+  end
+  local ok, err = pcall(C.install, U)
   if not ok then
-    warn_once(res)
-    return false
+    warn(err)
   end
-  return res
-end
-
-local function start(attempt)
-  if gen ~= sowui.gen then return end
-  local ready = run_apply()
-  if not ready and attempt < 240 then
-    tempTimer(0.25, function()
-      if gen ~= sowui.gen then return end
-      start(attempt + 1)
+  if not (U.ready and C.attached) and (attempt or 0) < 240 then
+    -- BaseUI ещё не построил контейнер (ждёт данных) — заглянем позже
+    local id
+    id = tempTimer(0.5, function()
+      U.timers[id] = nil
+      U.tryAttach((attempt or 0) + 1)
     end)
+    U.timers[id] = true
   end
 end
 
-sowui.resizeHandler = registerAnonymousEventHandler("sysWindowResizeEvent", function()
-  if gen ~= sowui.gen then return end
-  run_apply()
-end)
+function U.start()
+  U.cleanup()
+  load_settings()
+  local okw, w, h = pcall(getMainWindowSize)
+  if okw and tonumber(w) and tonumber(h) then
+    U.lastWinW, U.lastWinH = tonumber(w), tonumber(h)
+  end
+  if Chat and type(Chat.configure) == "function" then
+    pcall(Chat.configure, Chat, U.settings.chat)
+  end
+  -- до появления BaseUI прячем плашки, чтобы не висели в углу сами по себе
+  if type(BaseUI) ~= "table" or not BaseUI.container then
+    for _, name in ipairs(U.badgeLabelNames()) do
+      local label = Geyser.windowList and Geyser.windowList[name]
+      if label then pcall(function() label:hide() end) end
+    end
+  end
+  add_handler("sysWindowResizeEvent", function()
+    if not U.ready then return end
+    -- setBorderRight/Left тоже поднимают sysWindowResizeEvent; при том же размере
+    -- окна проверяем, не тянут ли пользователь штатную рамку дока (Adjustable)
+    local ok, w, h = pcall(getMainWindowSize)
+    w, h = tonumber(w), tonumber(h)
+    if not (ok and w and h) then return end
+    local sameWindow = (U.lastWinW == w and U.lastWinH == h)
+    U.lastWinW, U.lastWinH = w, h
+    if sameWindow then
+      if U.applying or type(BaseUI) ~= "table" then return end
+      local c = BaseUI.container
+      if c and not c.hidden and not c.deleted then
+        local dockW = c:get_width()
+        local want = (U.settings.right_width or 0.25) * w
+        if dockW and math.abs(dockW - want) > 1 then
+          U.settings.right_width = math.max(0.10, math.min(0.70, dockW / math.max(1, w)))
+          U.persist()
+          U.applyLayout()
+          return
+        end
+      end
+      local l = C.docks.left and C.docks.left.container
+      if l and not l.hidden and not l.deleted then
+        local dockW = l:get_width()
+        local want = (U.settings.left_width or 0.25) * w
+        if dockW and math.abs(dockW - want) > 1 then
+          U.settings.left_width = math.max(0.10, math.min(0.70, dockW / math.max(1, w)))
+          U.persist()
+          U.applyLayout()
+        end
+      end
+      return
+    end
+    U.applyLayout()
+  end)
+  add_handler("AdjustableContainerRepositionFinish", function(_, name, width, height, x, y)
+    U.onReposition(name, width, height, x, y)
+  end)
+  add_handler("sysLoadEvent", function()
+    if U.ready then U.applyLayout() else U.tryAttach(0) end
+  end)
+  add_handler("sysInstallPackage", function(_, packageName)
+    if packageName == "mudlet-base-ui" then
+      U.teardownUI()
+      if type(C.reset) == "function" then pcall(C.reset) end
+      U.tryAttach(0)
+    end
+  end)
+  add_handler("sysUninstallPackage", function(_, packageName)
+    if packageName == "sowui" then
+      if type(C.reset) == "function" then pcall(C.reset) end
+      U.cleanup()
+    end
+  end)
+  U.tryAttach(0)
+end
 
-start(0)
+U.start()

@@ -4,7 +4,7 @@
 -- active: yes
 
 -- =====================================================================
--- Изменения аффектов из MSDP → вкладка OOC чата demonnic
+-- Изменения аффектов из MSDP → вкладка OOC чата sowui
 -- =====================================================================
 -- Сервер присылает msdp.AFFECTS таблицей: имя аффекта (в подстановочном
 -- шифре) → { VAL = "...", TIME = "..." }. На каждое изменение Mudlet поднимает
@@ -39,6 +39,7 @@ Affects.letters = {
   ["п"] = "р",
   ["р"] = "т",
   ["с"] = "у",
+  ["т"] = "ф",
   ["у"] = "х",
   ["х"] = "и",
   ["ч"] = "ю",
@@ -123,6 +124,21 @@ function Affects.changes(old, new)
   return list
 end
 
+-- аффекты, которые не выводим в чат (сравнение по расшифрованному имени);
+-- в списке «ааф» они остаются
+Affects.filter = {
+  ["гнев"] = true,
+  ["омоложение"] = true,
+  ["сопротивляемость_воздуху"] = true,
+  ["сопротивляемость_земле"] = true,
+  ["сопротивляемость_воде"] = true,
+  ["сопротивляемость_огню"] = true,
+}
+
+function Affects.filtered(name)
+  return Affects.filter[Affects.decode(name)] == true
+end
+
 -- строка для OOC: обычное изменение — [Аффекты] ИМЯ [VAL]: ММ:СС;
 -- снятие — [Аффекты] ИМЯ (снято) серым, без VAL и TIME
 function Affects.line(name, val, time, removed)
@@ -136,8 +152,8 @@ function Affects.line(name, val, time, removed)
 end
 
 function Affects.emit(line)
-  if demonnic and demonnic.chat and demonnic.chat.cecho then
-    demonnic.chat:cecho("OOC", line)
+  if sowui and sowui.chat and sowui.chat.cecho then
+    sowui.chat:cecho("OOC", line)
   end
 end
 
@@ -218,7 +234,9 @@ function Affects.on_event()
   local list = Affects.changes(Affects.last, current)
   Affects.last = current
   for _, item in ipairs(list) do
-    Affects.emit(Affects.line(item.name, item.val, item.time, item.removed))
+    if not Affects.filtered(item.name) then
+      Affects.emit(Affects.line(item.name, item.val, item.time, item.removed))
+    end
   end
 end
 

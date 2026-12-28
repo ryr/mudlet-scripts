@@ -5,4 +5,4 @@
 -- active: yes
 
 echo(" ----------- [ STORAGE ]")
-demonnic.chat:append("Local")
+sowui.chat:append("Info")

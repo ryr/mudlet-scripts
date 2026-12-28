@@ -15,4 +15,4 @@ elseif matches.group == sowvar.clan_name then
 end
 
 local line = group_color .. "[" .. group .. "]<reset> <white>" .. matches.name .. ":<reset> " .. matches.msg .. "\n"
-demonnic.chat:cecho("Clan", line)
+sowui.chat:cecho("Clan", line)

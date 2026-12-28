@@ -5,7 +5,7 @@
 -- order: 2
 -- active: yes
 
-if not table.contains(demonnic.chat.consoles, "Clan") then
-  demonnic.chat:addTab("Clan")
+if not sowui.chat:hasTab("Clan") then
+  sowui.chat:addTab("Clan")
 end
-demonnic.chat:switchTab("All")
+sowui.chat:switchTab("All")

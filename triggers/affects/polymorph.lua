@@ -7,7 +7,7 @@
 -- active: yes
 
 echo(" ------------- [ ПОЛИМОРФ ]")
-demonnic.chat:append("Local")
+sowui.chat:append("Info")
 
 sow.sendWithClear("вст", "осуш фляг.разру.закл", "пом")
 sow.disableClear(4)

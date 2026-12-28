@@ -28,5 +28,5 @@ elseif matches.name == "Вы" and matches.whom ~= "всем" and matches.whom ~=
 end
 
 local line = group_color .. "[" .. group .. "]<reset> <white>" .. name .. ":<reset> " .. matches.msg .. "\n"
-demonnic.chat:cecho(chat, line)
+sowui.chat:cecho(chat, line)
 

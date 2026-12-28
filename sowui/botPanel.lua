@@ -39,10 +39,16 @@ BotPanelConfig.y = BotPanelConfig.y or "44px"
 BotPanelConfig.width = BotPanelConfig.width or "300px"
 BotPanelConfig.height = BotPanelConfig.height or "40px"
 BotPanelConfig.fontSize = tonumber(BotPanelConfig.fontSize) or 9
+-- цвет текста как дефолтный цвет текста в основном выводе игры
+BotPanelConfig.textColor = BotPanelConfig.textColor or "#c0c0c0"
 
 -- При перезагрузке скрипта пересоздаём плашку, чтобы не остались старые дети/размеры.
-if botPanel then
-  pcall(function() botPanel:delete() end)
+local old_bot = botPanel
+if not old_bot and sowui and sowui.ui and sowui.ui.badgeLabels then
+  old_bot = sowui.ui.badgeLabels["botPanel"]
+end
+if old_bot then
+  pcall(function() old_bot:delete() end)
 end
 
 botPanel = Geyser.Label:new({
@@ -81,7 +87,7 @@ pcall(function()
 end)
 
 local stateColors = {
-  idle = "rgb(90, 90, 90)",
+  -- idle берётся из фона основного вывода (меняется вместе с темой BaseUI)
   record = "rgb(180, 120, 0)",
   transit = "rgb(0, 120, 180)",
   entry = "rgb(0, 90, 160)",
@@ -121,10 +127,23 @@ function Bot.panel_key()
   }, "|")
 end
 
+function Bot.panel_main_bg()
+  local ok, r, g, b, a = pcall(getBackgroundColor, "main")
+  if ok and tonumber(r) and tonumber(g) and tonumber(b) then
+    local alpha = tonumber(a) or 255
+    return string.format("rgb(%d, %d, %d)", math.floor(r + 0.5), math.floor(g + 0.5), math.floor(b + 0.5))
+  end
+  return "rgb(0, 0, 0)"
+end
+
+function Bot.panel_text_color()
+  return BotPanelConfig.textColor or "#c0c0c0"
+end
+
 function Bot.panel_color()
   if Bot.paused then return stateColors.pause end
   if Bot.battle then return stateColors.battle end
-  return stateColors[Bot.state or "idle"] or stateColors.idle
+  return stateColors[Bot.state or "idle"] or Bot.panel_main_bg()
 end
 
 function Bot.panel_lines()
@@ -169,8 +188,9 @@ function Bot.panelUpdate(force)
   lastPanelKey = key
 
   local left, right = Bot.panel_split(Bot.panel_lines())
-  if panelLeft then panelLeft:echo(table.concat(left, "<br>"), "white", "c") end
-  if panelRight then panelRight:echo(table.concat(right, "<br>"), "white", "c") end
+  local textColor = Bot.panel_text_color()
+  if panelLeft then panelLeft:echo(table.concat(left, "<br>"), textColor, "c") end
+  if panelRight then panelRight:echo(table.concat(right, "<br>"), textColor, "c") end
   pcall(function() botPanel:echo("") end)
   botPanel:setStyleSheet(string.format([[
     background-color: %s;

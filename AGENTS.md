@@ -15,7 +15,7 @@
 |---|---|---|
 | `scripts/`, `triggers/`, `aliases/` | триггеры/алиасы/скрипты профиля, **источник истины** | `make package` → `make install-package` (пакет `sow`) |
 | `bot/*.lua`, `bot/aliases/` | бот автопрохождения зон (глобальная таблица `Bot`) | `make package-bot` → `make install-bot` (пакет `sowbot`) |
-| `sowui/*.lua` | правая колонка UI: плашки, EMCO-чат, карта (глобал `sowui`) | `make package-ui` → `make install-ui` (пакет `sowui`) |
+| `sowui/*.lua` | UI поверх `mudlet-base-ui`: доки/колонки, чат `sowui.chat`, плашки, карта, миникарта (глобал `sowui`) | `make package-ui` → `make install-ui` (пакет `sowui`) |
 | `bot/zones/` | маршруты зон, данные профиля | `make sync-zones` (в профиль) / `make import-zones` (из профиля), по дате изменения |
 | `maps/<профиль>/` | карта Mudlet по зонам: по файлу `<зона>.lua` на область карты | `make map-export` (из Mudlet) / `make map-import` (в Mudlet) |
 | `tools/` | `build_package.py` (сборка, бутстрап `sowvar`), `install_package.py`, `map_sync.py` (экспорт/импорт карт по зонам) | — |
@@ -181,9 +181,12 @@ make lua CMD='print(saveProfile())'                    # сохранить пр
 - **новый модуль** — `local M = sow.module("M")` в файле-владельце, снаружи `sowvar.M.x`;
 - **правка бота** (`bot/*.lua`, `bot/aliases/*.lua`) — `make install-bot` (пакет `sowbot`
   + синхронизация зон); это же переподнимает `Bot` и перезапускает тик;
-- **правка UI** (`sowui/*.lua`) — `make install-ui` (пакет `sowui`: панели
-  `botPanel`, `autoAssistLabel`, `mapperLabel` и раскладка `uiLayout`); отдельно от `sow`
-  и `sowbot`, ждёт только EMCO-чат (`demonnic.container` из `EMCOChat`);
+- **правка UI** (`sowui/*.lua`) — `make install-ui` (пакет `sowui`: раскладка
+  поверх `mudlet-base-ui` в `uiLayout.lua`, слой совместимости `baseui_compat.lua`,
+  чат `chat.lua`, раскладка/настройки `layout.lua`, плашки `botPanel`/`autoAssistLabel`/
+  `mapperLabel`); нужен установленный пакет `mudlet-base-ui`, EMCO/EMCOChat не нужны.
+  Исходник BaseUI не меняется: хуки только в `baseui_compat.lua`, при обновлении
+  BaseUI проверяем, что `BaseUI.container`/`BaseUI.sections`/`layoutDock` на месте;
 - **новая зона бота** — `bot/zones/<имя>.lua` → `make install-bot` (зоны синхронизируются
   по дате изменения, старые бэкапятся);
 - **зону записали в игре** — `make import-zones` (`bot/tools/import_zones.py`): заберёт

@@ -5,4 +5,4 @@
 -- active: yes
 
 echo(" ------------------ [ R.I.P. ]")
-demonnic.chat:append("Local")
+sowui.chat:append("Info")

@@ -6,10 +6,10 @@
 
 if sowvar.auto_assist == true then
   sowvar.auto_assist = false
-  echo("\r\nАвто ассист выключен")
+  echo("\r\nФулл-контрол выключен")
 else
   sowvar.auto_assist = true
-  echo("\r\nАвто ассист включен")
+  echo("\r\nФулл-контрол включен")
 end
 
 sow.updateAssistLabel()

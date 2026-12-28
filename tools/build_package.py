@@ -3,7 +3,7 @@
 
 Эти каталоги — **источник истины**: правки делаются в файлах, а пакет
 пересобирается и ставится в профиль (`make package` / `make install-package`).
-`--package sowbot` собирает бота из bot/, `--package sowui` — правую колонку UI
+`--package sowbot` собирает бота из bot/, `--package sowui` — UI поверх mudlet-base-ui
 из sowui/ (ей .env не нужен: секретов и плейсхолдеров в ней нет).
 Файл — обычный Lua с шапкой-комментарием:
 
@@ -60,10 +60,11 @@ PACKAGES = {
     },
     "sowui": {
         "roots": {"triggers": ("sowui/triggers", "**/*.lua"),
+                  "aliases": ("sowui/aliases", "*.lua"),
                   "scripts": ("sowui", "*.lua")},
         "first": None,
-        "title": "Сфера Миров: правая колонка UI",
-        "description": "Правая колонка профиля: плашки, EMCO-чат, карта и миникарта: sowui/. "
+        "title": "Сфера Миров: UI поверх mudlet-base-ui",
+        "description": "UI поверх mudlet-base-ui: доки и колонки, чат, плашки, карта и миникарта: sowui/. "
                        "Собирается через make package-ui.",
     },
 }

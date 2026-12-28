@@ -20,6 +20,6 @@ if matches.gold then
 end
 
 if matches.gain_exp then
-  demonnic.chat:append("Local")
+  sowui.chat:append("Info")
 end
 				

@@ -11,6 +11,9 @@ if sowvar.auto_assist == nil then sowvar.auto_assist = true end
 
 -- При перезагрузке скрипта убираем старую плашку с тем же именем.
 local old_assist = Geyser.windowList and Geyser.windowList["assistLabel"]
+if not old_assist and sowui and sowui.ui and sowui.ui.badgeLabels then
+  old_assist = sowui.ui.badgeLabels["assistLabel"]
+end
 if old_assist then pcall(function() old_assist:delete() end) end
 
 -- Создаем контейнер в правом верхнем углу (шириной 120px и высотой 30px)
@@ -21,26 +24,31 @@ local assistLabel = Geyser.Label:new({
   name = "assistLabel",
   x = "-540px",
   y = "10px",
-  width = "60px",
-  height = "30px",
+  width = "24px",
+  height = "24px",
 })
 
 -- Функция для обновления текста и цвета
 function sow.updateAssistLabel()
+  assistLabel:echo("<center><b>B</b></center>", sowvar.auto_assist and "black" or "white")
   if sowvar.auto_assist then
-    assistLabel:echo("<center><font color='black'><b>BOT: ON</b></font></center>")
     assistLabel:setStyleSheet([[
       background-color: rgb(0, 220, 0);
       border: 2px solid darkgreen;
-      border-radius: 5px;
+      border-radius: 4px;
+      padding: 0px;
+      margin: 0px;
     ]])
+    pcall(function() assistLabel:setToolTip("BOT: ON", 3) end)
   else
-    assistLabel:echo("<center><font color='white'><b>BOT: OFF</b></font></center>")
     assistLabel:setStyleSheet([[
       background-color: rgb(200, 0, 0);
       border: 2px solid darkred;
-      border-radius: 5px;
+      border-radius: 4px;
+      padding: 0px;
+      margin: 0px;
     ]])
+    pcall(function() assistLabel:setToolTip("BOT: OFF", 3) end)
   end
 end
 
@@ -49,6 +57,8 @@ end
 local function toggleAutoAssist()
   sowvar.auto_assist = not sowvar.auto_assist
   sow.updateAssistLabel()
+  cecho("<cyan>[BOT]<reset> фулл-контрол: " ..
+    (sowvar.auto_assist and "включён" or "выключен") .. "\n")
 end
 
 -- Привязываем клик к функции. Передаём саму функцию, а не строку "toggleAutoAssist":
