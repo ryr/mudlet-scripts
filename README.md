@@ -199,7 +199,10 @@ python3 tools/map_sync.py export --profile sowmud.ru --dry-run      # план �
   него в одну строку, иначе переносятся под него.
 - Чат — `sowui.chat` (`append/cecho/echo/decho/hecho/addTab/switchTab`),
   вкладки `All, Info, City, OOC, Tells, Group, Clan`; маршрутизация только
-  явная из триггеров, встроенный чат-захват BaseUI отключён.
+  явная из триггеров, встроенный чат-захват BaseUI отключён. У каждой вкладки
+  колесо мыши и вертикальная полоса прокрутки по истории
+  (`sowvar.sowui.chat.scrollbar`, ширина полосы `scrollbar_width=4`, буфер `buffer_size=5000`/`buffer_batch=500`);
+  если пролистано вверх, новые сообщения не прокручивают вкладку вниз.
 - `GROUP` — панель группы в левом доке. Команда
   `пгр номер здор мана энер позиц рядом холд молч слеп яд бол полим прокл украс забв`
   уходит автоматически каждые `sowvar.sowui.group.refresh_interval` (2.5 с),

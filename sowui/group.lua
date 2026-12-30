@@ -332,15 +332,15 @@ function Group.parse_row(line, header, base)
   end
   if not bars.h then return nil end
 
-  -- имя: первый нечисловой токен начиная с колонки Имя (пропускает « 1 »)
+  -- имя: первый нечисловой токен до полоски H (пропускает номер строки и N;
+  -- строка с обрывом связи может начинаться с «*» вплотную к имени)
   local name_tok
   for _, tok in ipairs(tokens) do
-    if tok.start >= header.imya.start and tok.start < bars.h.start then
-      if tok.text ~= "*" and not tok.text:match("^%d+$") then
+    if tok.start < bars.h.start then
+      if tok.text == "*" then
         name_tok = tok
         break
-      elseif tok.text == "*" then
-        -- маркер ЛД перед именем
+      elseif not tok.text:match("^%d+$") then
         name_tok = tok
         break
       end
@@ -717,6 +717,11 @@ function Group.render()
     local name_field = name_left .. string.rep(" ", name_pad)
     local name_left_len = text_len(name_left)
     local name_field_len = text_len(name_field)
+    -- ЛД (обрыв связи, «*» у имени) — имя красным
+    local name_buf = default_tag .. n_prefix ..
+      (row.ld and "<255,0,0>" or "") .. name
+    local name_left_buf = name_buf .. default_tag
+    local name_field_buf = name_left_buf .. string.rep(" ", name_pad)
 
     local bars_buf = ""
     local bars_len = 0
@@ -766,21 +771,21 @@ function Group.render()
     local full_len = name_field_len + bars_len + tail_len
 
     if full_len <= cols or (bars_len == 0 and tail_len == 0) then
-      lines[#lines + 1] = default_tag .. name_field .. bars_buf .. pos_buf .. eff_buf .. "<r>"
+      lines[#lines + 1] = name_field_buf .. bars_buf .. pos_buf .. eff_buf .. "<r>"
     else
       -- строка не влезает: имя слева, H/M/V при необходимости прижимаем
       -- к правому краю, позицию и аффекты переносим на следующую строку
       if bars_len > 0 and name_field_len + bars_len > cols then
         local gap = cols - name_left_len - bars_len
         if gap >= 1 then
-          lines[#lines + 1] = default_tag .. name_left .. string.rep(" ", gap) .. bars_buf .. "<r>"
+          lines[#lines + 1] = name_left_buf .. string.rep(" ", gap) .. bars_buf .. "<r>"
         else
-          lines[#lines + 1] = default_tag .. name_left .. "<r>"
+          lines[#lines + 1] = name_left_buf .. "<r>"
           local pad = math.max(0, cols - bars_len)
           lines[#lines + 1] = string.rep(" ", pad) .. default_tag .. bars_buf .. "<r>"
         end
       else
-        lines[#lines + 1] = default_tag .. name_field .. bars_buf .. "<r>"
+        lines[#lines + 1] = name_field_buf .. bars_buf .. "<r>"
       end
       if tail_len > 0 then
         local pad = math.max(0, cols - tail_len)

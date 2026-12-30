@@ -25,6 +25,7 @@ if Chat.windows and Chat.detach then pcall(Chat.detach, Chat) end
 
 local TAB_H = 22
 local TAB_GAP = 2
+local TAB_BOTTOM = 4   -- запас снизу под скроллбаром
 
 Chat.section = nil
 Chat.consoles = {}
@@ -39,6 +40,10 @@ Chat.opts = {
   timestamp_format = "HH:mm:ss",
   font_size = 10,
   wrap_at = 200,
+  scrollbar = true,
+  scrollbar_width = 4,
+  buffer_size = 5000,
+  buffer_batch = 500,
 }
 Chat.pending = {}
 
@@ -92,6 +97,10 @@ function Chat:configure(opts)
   opts.font = Chat.opts.font
   opts.font_size = Chat.opts.font_size
   Chat.opts.wrap_at = tonumber(opts.wrap_at) or 200
+  Chat.opts.scrollbar = opts.scrollbar ~= false
+  Chat.opts.scrollbar_width = tonumber(opts.scrollbar_width) or 4
+  Chat.opts.buffer_size = tonumber(opts.buffer_size) or 5000
+  Chat.opts.buffer_batch = tonumber(opts.buffer_batch) or 500
   Chat.allTab = tostring(opts.all_tab or "All")
   local tabs = {}
   for _, name in ipairs(type(opts.tabs) == "table" and opts.tabs or {}) do
@@ -171,35 +180,103 @@ local function collect_existing(prefix)
   return out
 end
 
-local function adopt_console(console)
-  if not console then return end
+local function apply_console_settings(console)
+  if not console or console.deleted then return end
   pcall(function() console:setFont(Chat.opts.font) end)
   pcall(function() console:setFontSize(Chat.opts.font_size) end)
-  pcall(function() console:setWrap(Chat.opts.wrap_at) end)
-  pcall(function() console:disableScrollBar() end)
   pcall(function() console:disableCommandLine() end)
+  pcall(function() console:disableHorizontalScrollBar() end)
+  -- колесо мыши и история: без enableScrolling колесо не листает
+  pcall(function() console:enableScrolling() end)
+  if Chat.opts.scrollbar ~= false then
+    pcall(function() console:enableScrollBar() end)
+  else
+    pcall(function() console:disableScrollBar() end)
+  end
+  -- у Geyser.MiniConsole:setBufferSize два аргумента; без второго
+  -- setConsoleBufferSize падает и лимит истории не выставляется
+  pcall(function()
+    console:setBufferSize(Chat.opts.buffer_size or 5000, Chat.opts.buffer_batch or 500)
+  end)
+  -- авто-перенос по ширине консоли (с учётом полосы прокрутки)
+  pcall(function() console:enableAutoWrap() end)
+end
+
+local function adopt_console(console)
+  if not console then return end
+  -- буфер и позицию прокрутки не трогаем: история сохраняется между
+  -- переустановками пакета
+  apply_console_settings(console)
 end
 
 local function create_console(name)
   local console = Geyser.MiniConsole:new({
     name = name,
-    x = 0, y = TAB_H + TAB_GAP, width = "100%", height = "100%-" .. (TAB_H + TAB_GAP),
+    x = 0, y = TAB_H + TAB_GAP, width = "100%", height = "100%-" .. (TAB_H + TAB_GAP + TAB_BOTTOM),
     autoWrap = true,
     font = Chat.opts.font,
     fontSize = Chat.opts.font_size,
     wrapAt = Chat.opts.wrap_at,
-    scrolling = false,
-    scrollBar = false,
+    scrolling = true,
+    scrollBar = Chat.opts.scrollbar ~= false,
     hidden = true,
   }, Chat.section and Chat.section.Inside)
   if not console then return nil end
-  pcall(function() console:setFont(Chat.opts.font) end)
-  pcall(function() console:setFontSize(Chat.opts.font_size) end)
-  pcall(function() console:setWrap(Chat.opts.wrap_at) end)
-  pcall(function() console:disableScrollBar() end)
-  pcall(function() console:disableCommandLine() end)
-  pcall(function() console:setBufferSize(5000) end)
+  apply_console_settings(console)
   return console
+end
+
+local function scrollbar_stylesheet()
+  if Chat.opts.scrollbar == false then return nil end
+  if type(setProfileStyleSheet) ~= "function" then return nil end
+  local names = {}
+  for _, console in pairs(Chat.consoles or {}) do
+    if console and console.name then names[#names + 1] = console.name end
+  end
+  if #names == 0 then return nil end
+  table.sort(names)
+  local w = math.max(4, math.min(15, tonumber(Chat.opts.scrollbar_width) or 4))
+  local lineH = tonumber(Chat.opts.font_size) or 14
+  do
+    local ok, fw, fh = pcall(calcFontSize, names[1], true)
+    if ok and tonumber(fh) and tonumber(fh) > 0 then lineH = tonumber(fh) end
+  end
+  local lowerH = 6 * lineH
+  local profile = ""
+  if type(getProfileName) == "function" then
+    local ok, p = pcall(getProfileName)
+    if ok and p then profile = tostring(p) end
+  end
+  profile = profile:gsub("\\", "\\\\"):gsub('"', '\\"')
+  local blocks = {}
+  for _, name in ipairs(names) do
+    local id = "#" .. name
+    blocks[#blocks + 1] = string.format(
+      "%s QScrollBar:vertical { width: %dpx; min-width: %dpx; max-width: %dpx; background: transparent; margin: 0px; }\n" ..
+      "%s QScrollBar::handle:vertical { background: rgba(150,160,171,150); border-radius: 3px; min-height: 18px; }\n" ..
+      "%s QScrollBar::add-line:vertical, %s QScrollBar::sub-line:vertical { height: 0px; }\n" ..
+      "%s QScrollBar::add-page:vertical, %s QScrollBar::sub-page:vertical { background: transparent; }\n" ..
+      "%s QSplitter::handle { height: 0px; background: transparent; }",
+      id, w, w, w, id, id, id, id, id, id)
+    if profile ~= "" then
+      -- нижняя панель (новые сообщения при прокрутке) фиксированной высоты,
+      -- кратной строке: тогда и верх, и низ делят высоту на целые строки и
+      -- текст не смещается на пиксели при появлении панели
+      blocks[#blocks + 1] = string.format(
+        '%s QWidget[objectName="lowerPane_%s_%s"] { min-height: %dpx; max-height: %dpx; height: %dpx; }',
+        id, profile, name, lowerH, lowerH, lowerH)
+    end
+  end
+  return table.concat(blocks, "\n")
+end
+
+function Chat:applyScrollbarStyle(force)
+  local css = scrollbar_stylesheet()
+  if not css then return false end
+  if not force and Chat._scrollbar_css == css then return true end
+  local ok = pcall(setProfileStyleSheet, css)
+  if ok then Chat._scrollbar_css = css end
+  return ok
 end
 
 local function create_label(name, tabName)
@@ -220,6 +297,9 @@ function Chat:relayout()
   local count = #Chat.tabs
   if count == 0 then return end
   local width = string.format("%.4f%%", 100 / count)
+  local inside = Chat.section.Inside
+  local insideH = inside and tonumber(inside:get_height()) or 0
+  local minTop = TAB_H + 1
   local x = 0
   for _, name in ipairs(Chat.tabs) do
     local label = Chat.labels[name]
@@ -229,8 +309,29 @@ function Chat:relayout()
       label:resize(width, TAB_H .. "px")
     end
     if console then
-      console:move("0px", (TAB_H + TAB_GAP) .. "px")
-      console:resize("100%", "100%-" .. (TAB_H + TAB_GAP))
+      local placed = false
+      if insideH > minTop + TAB_BOTTOM then
+        -- высота консоли кратна высоте строки шрифта: иначе при изменении
+        -- зазора/высоты на 1px пропадает целая строка и текст «прыгает»
+        local lineH = 0
+        local ok, fw, fh = pcall(calcFontSize, console.name, true)
+        if ok and tonumber(fh) and tonumber(fh) > 0 then lineH = tonumber(fh) end
+        if lineH > 0 then
+          local maxH = insideH - minTop - TAB_BOTTOM
+          local rows = math.floor(maxH / lineH)
+          local height = rows * lineH
+          if height > 0 then
+            local top = insideH - TAB_BOTTOM - height
+            console:move("0px", top .. "px")
+            console:resize("100%", height .. "px")
+            placed = true
+          end
+        end
+      end
+      if not placed then
+        console:move("0px", (TAB_H + TAB_GAP) .. "px")
+        console:resize("100%", "100%-" .. (TAB_H + TAB_GAP + TAB_BOTTOM))
+      end
     end
     x = x + 100 / count
   end
@@ -276,8 +377,10 @@ function Chat:style(theme)
     local curFont, curSize = getFont(console.name), getFontSize(console.name)
     if curFont ~= wantFont then pcall(function() console:setFont(wantFont) end) end
     if tonumber(curSize) ~= wantSize then pcall(function() console:setFontSize(wantSize) end) end
+    pcall(function() console:resetAutoWrap() end)
   end
   Chat:refreshLabels()
+  Chat:applyScrollbarStyle()
 end
 
 local function remove_windows()
@@ -370,6 +473,7 @@ function Chat:attach(section, keep)
   Chat:relayout()
   switch_visibility()
   Chat:style()
+  Chat:applyScrollbarStyle()
   flush_pending()
   if sowui.ui then sowui.ui.needRaise = true end
   return true
@@ -397,6 +501,7 @@ function Chat:addTab(name, position)
     if label then Chat.labels[name] = label end
     Chat:relayout()
     Chat:style()
+    Chat:applyScrollbarStyle()
     if sowui.ui then sowui.ui.needRaise = true end
   end
   return true
@@ -419,6 +524,7 @@ function Chat:removeTab(name)
     switch_visibility()
     Chat:relayout()
     Chat:style()
+    Chat:applyScrollbarStyle()
   end
   return true
 end

@@ -904,6 +904,9 @@ function U.applyLayout()
   if type(sowui.group) == "table" and type(sowui.group.reflow) == "function" then
     pcall(sowui.group.reflow)
   end
+  if Chat and type(Chat.relayout) == "function" then
+    pcall(Chat.relayout, Chat)
+  end
   local okw, w, h = pcall(getMainWindowSize)
   if okw and tonumber(w) and tonumber(h) then
     U.lastWinW, U.lastWinH = tonumber(w), tonumber(h)

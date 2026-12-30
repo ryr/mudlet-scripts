@@ -148,6 +148,10 @@ function L.defaults()
       timestamp_format = "HH:mm:ss",
       font_size = 14,
       wrap_at = 200,
+      scrollbar = true,
+      scrollbar_width = 4,
+      buffer_size = 5000,
+      buffer_batch = 500,
     },
     group = {
       show_mv = false,
@@ -349,6 +353,7 @@ function L.normalize(raw)
     if name ~= "" and not contains(tabs, name) then tabs[#tabs + 1] = name end
   end
   if #tabs == 0 then tabs = clone(d.chat.tabs) end
+  local buffer_size = clamp(num(chatRaw.buffer_size, d.chat.buffer_size), 100, 100000)
   out.chat = {
     tabs = tabs,
     all_tab = tostring(chatRaw.all_tab or d.chat.all_tab),
@@ -356,6 +361,10 @@ function L.normalize(raw)
     timestamp_format = tostring(chatRaw.timestamp_format or d.chat.timestamp_format),
     font_size = clamp(num(chatRaw.font_size, d.chat.font_size), 6, 24),
     wrap_at = clamp(num(chatRaw.wrap_at, d.chat.wrap_at), 40, 500),
+    scrollbar = chatRaw.scrollbar ~= false,
+    scrollbar_width = clamp(num(chatRaw.scrollbar_width, d.chat.scrollbar_width), 4, 15),
+    buffer_size = buffer_size,
+    buffer_batch = clamp(num(chatRaw.buffer_batch, d.chat.buffer_batch), 1, math.min(5000, buffer_size)),
   }
 
   local groupRaw = type(raw.group) == "table" and raw.group or {}

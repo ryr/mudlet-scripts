@@ -112,6 +112,19 @@ check(r.n == "" and r.name == "Тадия", "пустой N и имя Тадия
 check(r.effects[1].on == false and r.effects[2].on == true,
   "Рядом=Н и Холд=Д разобраны как false/true")
 
+-- ===== 2b. строка с «*» вплотную к имени (обрыв связи) =====
+local LDROW = " *Дэзжи              #####  #####  #####  Стоит       Н     Н   Н    Н    Н     Н     Н    Н    Н   Н  "
+local dld = deleted_lines
+feed(HEADER)
+feed(DASH)
+feed(LDROW)
+feed(PROMPT)
+check(deleted_lines == dld + 4, "строка с * у имени перехвачена и скрыта")
+check(#G.rows == 1 and G.rows[1].name == "Дэзжи" and G.rows[1].ld == true,
+  "имя с * разобрано: Дэзжи, признак ЛД")
+check(G.rows[1].n == "" and G.rows[1].h and G.rows[1].h.text == "#####",
+  "строка ЛД: N пуст, полоска H на месте")
+
 -- ===== 3. эхо нашей команды прячется, чужие таблицы не трогаем =====
 local d2 = deleted_lines
 feed(ECHO)

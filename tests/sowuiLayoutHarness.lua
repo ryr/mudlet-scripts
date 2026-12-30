@@ -51,6 +51,9 @@ check(s.chat.tabs[1] == "All" and contains(s.chat.tabs, "Clan") and contains(s.c
 check(s.minimap.remove_from_main == false, "дефолт: миникарта не удаляет строки из main")
 check(s.minimap.anchored == true, "дефолт: миникарта прижата к правому доку")
 check(contains(s.chat.tabs, "Info") and not contains(s.chat.tabs, "Local"), "дефолт: вкладка Info вместо Local")
+check(s.chat.scrollbar == true and s.chat.scrollbar_width == 4 and
+  s.chat.buffer_size == 5000 and s.chat.buffer_batch == 500,
+  "дефолт: чат со скроллбаром 4px, буфер 5000/500")
 check(s.badges.bot_min_width == 300 and s.badges.gap == 6, "дефолт: badges bot_min_width=300 gap=6")
 
 -- 2. якорь плавающей миникарты слева от правого дока
@@ -84,6 +87,10 @@ check(contains(n.chat.tabs, "All") and #n.chat.tabs >= 1, "normalize: вклад
 check(L.minimapDocked(n), "normalize: миникарта распознана как встроенная")
 check(#n.left.columns == 1 and n.left.columns[1].sections[1].key == "group",
   "normalize: старый профиль без group получает секцию в левом доке")
+local ccfg = L.normalize({ chat = { scrollbar = false, scrollbar_width = 99, buffer_size = 50, buffer_batch = 9999 } })
+check(ccfg.chat.scrollbar == false and ccfg.chat.scrollbar_width == 15 and
+  ccfg.chat.buffer_size == 100 and ccfg.chat.buffer_batch == 100,
+  "normalize: настройки скролла/буфера чата читаются и зажимаются")
 local gcfg = L.normalize({ group = { show_mv = true, auto_refresh = false, refresh_interval = 100 } })
 check(gcfg.group.show_mv == true and gcfg.group.auto_refresh == false and
   gcfg.group.refresh_interval == 30, "normalize: настройки group читаются и зажимаются")
