@@ -58,9 +58,9 @@ function L.theme(name)
   return L.themes[name] or L.themes.midnight
 end
 
-L.sectionKeys = { "badges", "chat", "map", "minimap" }
-L.sectionTitles = { badges = "BADGES", chat = "CHAT", map = "MAP", minimap = "MINI MAP" }
-L.allowedSections = { badges = true, chat = true, map = true, minimap = true }
+L.sectionKeys = { "badges", "chat", "group", "map", "minimap" }
+L.sectionTitles = { badges = "BADGES", chat = "CHAT", group = "GROUP", map = "MAP", minimap = "MINI MAP" }
+L.allowedSections = { badges = true, chat = true, group = true, map = true, minimap = true }
 
 local function clone(v)
   if type(v) ~= "table" then return v end
@@ -93,7 +93,7 @@ end
 
 function L.defaults()
   return {
-    version = 1,
+    version = 2,
     right_width = 0.25,
     left_width = 0.25,
     right = {
@@ -111,7 +111,16 @@ function L.defaults()
     },
     left = {
       header = {},
-      columns = {},
+      columns = {
+        {
+          id = "group",
+          width = 1,
+          sections = {
+            { key = "group", weight = 0.65 },
+            { key = "minimap", weight = 0.35 },
+          },
+        },
+      },
     },
     minimap = {
       width = 248,
@@ -139,6 +148,11 @@ function L.defaults()
       timestamp_format = "HH:mm:ss",
       font_size = 14,
       wrap_at = 200,
+    },
+    group = {
+      show_mv = false,
+      auto_refresh = true,
+      refresh_interval = 2.5,
     },
   }
 end
@@ -207,6 +221,7 @@ end
 function L.normalize(raw)
   local d = L.defaults()
   raw = type(raw) == "table" and raw or {}
+  local incomingVersion = tonumber(raw.version) or 1
   local out = clone(d)
   out.right_width = clamp(num(raw.right_width, d.right_width), 0.10, 0.70)
   out.left_width = clamp(num(raw.left_width, d.left_width), 0.10, 0.70)
@@ -218,6 +233,61 @@ function L.normalize(raw)
   local rawLeft = type(raw.left) == "table" and raw.left or d.left
   out.right = normDock(rawRight, "right", used)
   out.left = normDock(rawLeft, "left", used)
+
+  -- group — секция левого дока по умолчанию: старые профили (без неё)
+  -- получают её при загрузке; перенос пользователем сохраняется
+  if not used.group then
+    used.group = true
+    if #out.left.columns == 0 then
+      out.left.columns[1] = {
+        id = "group", width = 1, sections = { { key = "group", weight = 1 } },
+      }
+    else
+      local col = out.left.columns[1]
+      col.sections[#col.sections + 1] = { key = "group", weight = 1 }
+      local total = 0
+      for _, item in ipairs(col.sections) do total = total + item.weight end
+      if total > 0 then
+        for _, item in ipairs(col.sections) do item.weight = item.weight / total end
+      end
+    end
+  end
+
+  -- версия 2: миникарта по умолчанию встроена в левый док под группой.
+  -- Миграция только со старых настроек (version < 2): после явного
+  -- «sowui minimap float» версия уже 2 и миникарта остаётся плавающей.
+  if incomingVersion < 2 and not used.minimap then
+    used.minimap = true
+    local col
+    for _, c in ipairs(out.left.columns) do
+      for _, item in ipairs(c.sections) do
+        if item.key == "group" then col = c break end
+      end
+      if col then break end
+    end
+    if not col then
+      if #out.left.columns == 0 then
+        out.left.columns[1] = { id = "minimap", width = 1, sections = {} }
+      end
+      col = out.left.columns[1]
+    end
+    col.sections[#col.sections + 1] = { key = "minimap", weight = 0.35 }
+    local has_group = false
+    for _, item in ipairs(col.sections) do
+      if item.key == "group" then has_group = true end
+    end
+    if has_group and #col.sections == 2 then
+      for _, item in ipairs(col.sections) do
+        item.weight = (item.key == "group") and 0.65 or 0.35
+      end
+    else
+      local total = 0
+      for _, item in ipairs(col.sections) do total = total + item.weight end
+      if total > 0 then
+        for _, item in ipairs(col.sections) do item.weight = item.weight / total end
+      end
+    end
+  end
 
   -- badges — отдельная секция-шапка по умолчанию: если её нигде нет,
   -- возвращаем в шапку правого дока; map/chat обязательны
@@ -286,6 +356,13 @@ function L.normalize(raw)
     timestamp_format = tostring(chatRaw.timestamp_format or d.chat.timestamp_format),
     font_size = clamp(num(chatRaw.font_size, d.chat.font_size), 6, 24),
     wrap_at = clamp(num(chatRaw.wrap_at, d.chat.wrap_at), 40, 500),
+  }
+
+  local groupRaw = type(raw.group) == "table" and raw.group or {}
+  out.group = {
+    show_mv = groupRaw.show_mv == true,
+    auto_refresh = groupRaw.auto_refresh ~= false,
+    refresh_interval = clamp(num(groupRaw.refresh_interval, d.group.refresh_interval), 0.5, 30),
   }
   return out
 end

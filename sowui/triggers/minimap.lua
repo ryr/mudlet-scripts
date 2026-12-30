@@ -1,5 +1,5 @@
 -- regex: ^ {29}$
--- regex: ^(?=.*[+|:])[ +|:~/@mMGRO%=$"#?_!\].>v^-]{29}$
+-- regex: ^(?=.*[^ ])[ +|:~/@mMGRO%=$"#?_!\].>v^-]{29}$
 -- name: minimap
 -- group: minimap
 -- order: 10

@@ -286,6 +286,12 @@ local function ensure_left_dock(visible, widthPx, theme)
     return dock
   end
   if dock.container.hidden then dock.container:show() end
+  if dock.container.minimized then
+    -- свёрнутый док не растягиваем и не прикрепляем к борту: он занимает
+    -- только строку заголовка, пока пользователь его не развернёт
+    dock.inside = dock.container.Inside
+    return dock
+  end
   if math.abs(dock.container:get_width() - widthPx) > 0.6 or
      math.abs(dock.container:get_x()) > 0.6 or
      math.abs(dock.container:get_y()) > 0.6 then
@@ -401,6 +407,40 @@ local function apply_dock(dockKey, dockCfg, settings, winW, winH, theme, geom)
         end
       end
       local heights = L.splitPixels(colH, active, "weight", 30)
+      -- встроенной миникарте нужна высота на 15 строк карты и кнопку «Карта»
+      -- под ней: не даём другим секциям сжать её ниже минимума
+      local hMin = rt.minimapDockMinHeight and tonumber(rt.minimapDockMinHeight()) or nil
+      if hMin and hMin > 0 then
+        local mi
+        for i, item in ipairs(active) do
+          if item.key == "minimap" then mi = i break end
+        end
+        if mi and (heights[mi] or 0) < hMin and colH > hMin then
+          local need = hMin - heights[mi]
+          local avail, spare = 0, {}
+          for i = 1, #active do
+            if i ~= mi then
+              spare[i] = math.max(0, (heights[i] or 0) - 30)
+              avail = avail + spare[i]
+            end
+          end
+          if avail > 0 then
+            local take = math.min(need, avail)
+            local added = 0
+            for i = 1, #active do
+              if i ~= mi and spare[i] > 0 then
+                local t = take * spare[i] / avail
+                heights[i] = heights[i] - t
+                added = added + t
+              end
+            end
+            heights[mi] = heights[mi] + added
+            for i, item in ipairs(active) do
+              item.weight = (heights[i] or 0) / math.max(1, colH)
+            end
+          end
+        end
+      end
       local sy = 0
       local secBounds = {}
       for si, item in ipairs(active) do
@@ -557,10 +597,8 @@ function C.layout()
     right.container:show()
     rt.needRaise = true
   end
-  if right.container.minimized then
-    pcall(function() right.container:restore() end)
-  end
-  if right.container.exitLabel and C.closeBoundTo ~= right.container then
+  local rightMin = right.container.minimized == true
+  if not rightMin and right.container.exitLabel and C.closeBoundTo ~= right.container then
     C.closeBoundTo = right.container
     pcall(function()
       right.container.exitLabel:setClickCallback(function()
@@ -573,18 +611,20 @@ function C.layout()
   local rightPx = math.max(160, math.floor(winW * settings.right_width + 0.5))
   if rightPx > winW - 160 then rightPx = math.max(160, winW - 160) end
   local wantX = winW - rightPx
-  if math.abs(right.container:get_width() - rightPx) > 0.6 or
-     math.abs(right.container:get_x() - wantX) > 0.6 then
-    -- двигаем и меняем размер без промежуточного adjustBorder (иначе на
-    -- каждый шаг мыши border пересчитывается дважды и main мигает)
-    Geyser.Container.resize(right.container, px(rightPx), "100%")
-    Geyser.Container.move(right.container, "-" .. px(rightPx), "0px")
-    if right.container.attached then
-      pcall(function() right.container:adjustBorder() end)
+  if not rightMin then
+    if math.abs(right.container:get_width() - rightPx) > 0.6 or
+       math.abs(right.container:get_x() - wantX) > 0.6 then
+      -- двигаем и меняем размер без промежуточного adjustBorder (иначе на
+      -- каждый шаг мыши border пересчитывается дважды и main мигает)
+      Geyser.Container.resize(right.container, px(rightPx), "100%")
+      Geyser.Container.move(right.container, "-" .. px(rightPx), "0px")
+      if right.container.attached then
+        pcall(function() right.container:adjustBorder() end)
+      end
     end
-  end
-  if right.container.attached ~= "right" then
-    pcall(function() right.container:attachToBorder("right") end)
+    if right.container.attached ~= "right" then
+      pcall(function() right.container:attachToBorder("right") end)
+    end
   end
   right.inside = right.container.Inside
 
@@ -601,13 +641,28 @@ function C.layout()
     end
   end
   local leftPx = 0
+  local leftMin = leftHas and leftDock and leftDock.container
+    and leftDock.container.minimized == true
 
-  -- раскладываем правый док
-  local rightGeom = apply_dock("right", settings.right, settings, winW, winH, theme, C.geom)
+  -- раскладываем правый док (свёрнутый не трогаем: он не занимает борт)
+  local rightGeom = nil
+  if not rightMin then
+    rightGeom = apply_dock("right", settings.right, settings, winW, winH, theme, C.geom)
+  end
   -- левый док (если в нём есть что показывать)
-  if leftHas and leftDock and leftDock.container then
+  if leftHas and leftDock and leftDock.container and not leftMin then
     leftPx = leftDock.container:get_width() or 0
     apply_dock("left", settings.left, settings, winW, winH, theme, C.geom)
+    -- как и у правого дока, фон-заголовок Adjustable лежит поверх всей
+    -- площади контейнера: поднимаем содержимое над ним, иначе секция GROUP
+    -- остаётся невидимой под adjLabel
+    local lc = leftDock.container
+    if lc.adjLabel then pcall(function() lc.adjLabel:raise() end) end
+    if lc.exitLabel then pcall(function() lc.exitLabel:raise() end) end
+    if lc.minimizeLabel then pcall(function() lc.minimizeLabel:raise() end) end
+    if lc.Inside and type(lc.Inside.raiseAll) == "function" then
+      pcall(function() lc.Inside:raiseAll() end)
+    end
   end
 
   if rt.needRaise and rt.raiseContent then
@@ -622,7 +677,7 @@ function C.layout()
     -- рамка Adjustable.Container у BaseUI (левые 10px заголовка)
     place_splitter("dockhint:right", nil, winW - startW, 0, 4, winH, "v", { visible = true }, true)
   end
-  if leftHas and leftDock and leftDock.container then
+  if leftHas and leftDock and leftDock.container and not leftMin then
     local startW = leftDock.container:get_width()
     place_splitter("dockhint:left", nil, startW - 4, 0, 4, winH, "v", { visible = true }, true)
   end
@@ -630,7 +685,9 @@ function C.layout()
   hide_and_prune_splitters()
 
   if rt.syncFloatingMinimap then
-    rt.syncFloatingMinimap(winW, winH, rightGeom and rightGeom.w or rightPx, leftPx)
+    local rightOccupied = 0
+    if not rightMin then rightOccupied = rightGeom and rightGeom.w or rightPx end
+    rt.syncFloatingMinimap(winW, winH, rightOccupied, leftPx)
   end
   if rt.syncMainWrap then pcall(rt.syncMainWrap) end
 end
@@ -741,6 +798,25 @@ local function hook()
           local rt = runtime()
           if rt and rt.refitSection and rt.refitSection(self) then
             fit_section_inside(self)
+          end
+          return result
+        end
+      end
+    end
+    -- сворачивание/разворачивание доков: Adjustable при minimize снимает
+    -- бронь борта, а restore сам её обратно не возвращает (attached уже
+    -- false) — после обоих методов пересобираем раскладку, чтобы основной
+    -- вывод правильно перестраивался и не оказывался под панелью
+    for _, method in ipairs({"minimize", "restore"}) do
+      local original = A[method]
+      if type(original) == "function" and not C.origAdj[method] then
+        C.origAdj[method] = original
+        A[method] = function(self, ...)
+          local result = original(self, ...)
+          local isDock = (type(BaseUI) == "table" and self == BaseUI.container)
+            or (C.docks and C.docks.left and self == C.docks.left.container)
+          if isDock and C.attached and base_ready() then
+            pcall(C.layout)
           end
           return result
         end

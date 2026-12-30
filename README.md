@@ -182,13 +182,15 @@ python3 tools/map_sync.py export --profile sowmud.ru --dry-run      # план �
 раскладку, а `sowui/uiLayout.lua` создаёт секции, чат, плашки и миникарту.
 
 - Правый док по умолчанию занимает 25% ширины окна; в нём шапка `BADGES`
-  и колонка `CHAT` → `MAP`. Полосы Vitals отключены.
+  и колонка `CHAT` → `MAP`. В левом доке (тоже 25%) — секция `GROUP`,
+  под ней встроена миникарта (`MINI MAP`, веса 0.65/0.35).
+  Полосы Vitals отключены.
 - Секции можно переносить между колонками и доками, колонки — в отдельный
   левый док. Ширина доков, колонок и высота секций меняются мышью за
   разделители или командами; всё сохраняется в `sowvar.sowui` (только данные).
-- Миникарта по умолчанию плавает и прижата к верхнему правому углу основного
-  вывода (сразу слева от правого дока); её можно встроить второй колонкой в
-  правый док и вернуть обратно.
+- Миникарта по умолчанию встроена в левый док под `GROUP`; её можно сделать
+  плавающей (`sowui minimap float`) и вернуть обратно (`sowui minimap dock
+  left` или `reset`).
 - Плашки `botPanel`, `mapperLabel`, `assistLabel` живут в секции `BADGES`.
   Серый `botPanel` — inline-block с минимальной шириной
   `sowvar.sowui.badges.bot_min_width` (по умолчанию 300px): если справа
@@ -198,6 +200,18 @@ python3 tools/map_sync.py export --profile sowmud.ru --dry-run      # план �
 - Чат — `sowui.chat` (`append/cecho/echo/decho/hecho/addTab/switchTab`),
   вкладки `All, Info, City, OOC, Tells, Group, Clan`; маршрутизация только
   явная из триггеров, встроенный чат-захват BaseUI отключён.
+- `GROUP` — панель группы в левом доке. Команда
+  `пгр номер здор мана энер позиц рядом холд молч слеп яд бол полим прокл украс забв`
+  уходит автоматически каждые `sowvar.sowui.group.refresh_interval` (2.5 с),
+  после R.I.P. и по кнопке «Обновить» (внизу панели также кнопки «Авто» и
+  «M/V»); её таблица и завершающие её пустая строка/приглашение вырезаются
+  из основного вывода. Под миникартой — кнопка «Карта: скрыта/видна»
+  (`sowvar.sowui.minimap.remove_from_main`), скрывать ли строки миникарты
+  из основного вывода. Строка участника — `N Имя` (N в 2 символа), жизни `#####` цветами
+  сервера, позиция и буквы аффектов; `M`/`V` показываются при
+  `sowvar.sowui.group.show_mv = true` (по умолчанию только `H`). Буквы:
+  `Р Х М С Я Б Ф П У З`; у `Рядом` Д — green, иначе red, у остальных
+  Д — red, иначе slate_grey. Автообновление — `sowvar.sowui.group.auto_refresh`.
 
 Команды в игре:
 
@@ -209,10 +223,11 @@ sowui minimap float      -- плавающая миникарта (у якоря
 sowui minimap anchor     -- вернуть плавающую миникарту к правому доку
 sowui minimap dock [right|left] [col]  -- встроить миникарту колонкой
 sowui movecol right|left I left|right  -- перенести колонку в другой док
-sowui move chat|map|badges|minimap right|left col|header
+sowui move chat|map|group|badges|minimap right|left col|header
 sowui colwidth right|left I N          -- ширина колонки в процентах
 sowui newcol right|left section        -- вынести секцию в новую колонку
 sowui delcol right|left I              -- удалить колонку (секции вернутся в первую)
+sowui group mv on|off    -- показывать ли M и V в панели группы
 sowui reload             -- перечитать sowvar.sowui
 ```
 

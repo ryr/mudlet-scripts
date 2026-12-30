@@ -212,8 +212,19 @@ function U.cleanup()
   kill_timers()
   if U.minimapTimer then pcall(killTimer, U.minimapTimer); U.minimapTimer = nil end
   if type(Chat.detach) == "function" then pcall(Chat.detach, Chat) end
+  if type(sowui.group) == "table" then
+    if type(sowui.group.stop) == "function" then pcall(sowui.group.stop) end
+    if type(sowui.group.detach) == "function" then pcall(sowui.group.detach) end
+  end
   destroy_by_name("SowUI_badges_section")
+  destroy_by_name("SowUI_group_section")
   destroy_by_name("SowUI_minimap_section")
+  destroy_by_name("SowGroupConsole")
+  destroy_by_name("SowGroupRefresh")
+  destroy_by_name("SowGroupAuto")
+  destroy_by_name("SowGroupMV")
+  destroy_by_name("SowGroupMap")
+  destroy_by_name("SowMiniMapToggle")
   destroy_by_name("SowUILeftDock")
   destroy_by_name("SowMiniMap")
   destroy_by_name("SowMiniMapHeader")
@@ -228,7 +239,7 @@ function U.cleanup()
   -- остатки EMCO/EMCOChat из прежней версии sowui
   destroy_by_name("EMCOPrebuiltChatContainer")
   if type(BaseUI) == "table" and BaseUI.sections then
-    for _, key in ipairs({"badges", "minimap"}) do
+    for _, key in ipairs({"badges", "group", "minimap"}) do
       local sec = BaseUI.sections[key]
       if sec and not sec.deleted then delete_window(sec) end
       BaseUI.sections[key] = nil
@@ -251,13 +262,24 @@ end
 
 function U.teardownUI()
   if type(Chat.detach) == "function" then pcall(Chat.detach, Chat) end
+  if type(sowui.group) == "table" then
+    if type(sowui.group.stop) == "function" then pcall(sowui.group.stop) end
+    if type(sowui.group.detach) == "function" then pcall(sowui.group.detach) end
+  end
   if type(BaseUI) == "table" and BaseUI.sections then
-    for _, key in ipairs({"badges", "minimap"}) do
+    for _, key in ipairs({"badges", "group", "minimap"}) do
       local sec = BaseUI.sections[key]
       if sec and not sec.deleted then delete_window(sec) end
       BaseUI.sections[key] = nil
     end
   end
+  destroy_by_name("SowGroupConsole")
+  destroy_by_name("SowGroupRefresh")
+  destroy_by_name("SowGroupAuto")
+  destroy_by_name("SowGroupMV")
+  destroy_by_name("SowGroupMap")
+  destroy_by_name("SowMiniMapToggle")
+  destroy_by_name("SowUI_group_section")
   destroy_by_name("SowMiniMap")
   destroy_by_name("SowMiniMapPane")
   destroy_by_name("SowMiniMapConsole")
@@ -358,6 +380,22 @@ local function ensure_badges()
   U.sections.badges = section
   U.sectionsByWindow[section.name] = section
   ensure_badge_labels(section)
+  return section
+end
+
+local function ensure_group()
+  local section = U.sections.group
+  local all = Adjustable and Adjustable.Container and Adjustable.Container.all
+  if not section or section.deleted or (all and all[section.name] ~= section) then
+    section = make_section("group", "GROUP")
+  end
+  if not section then return nil end
+  BaseUI.sections.group = section
+  U.sections.group = section
+  U.sectionsByWindow[section.name] = section
+  if type(sowui.group) == "table" and type(sowui.group.attach) == "function" then
+    pcall(sowui.group.attach, section)
+  end
   return section
 end
 
@@ -487,6 +525,8 @@ local function delete_minimap_windows()
   destroy_by_name("SowMiniMapPane")
   destroy_by_name("SowMiniMapConsole")
   destroy_by_name("SowMiniMapStage")
+  destroy_by_name("SowMiniMapToggle")
+  U.minimapToggleButton = nil
   U.minimapFloat = nil
   U.minimapPane = nil
   U.minimapVisible = nil
@@ -515,6 +555,33 @@ function U.minimapFont()
   return "Ubuntu Mono"
 end
 
+function U.updateMinimapToggle()
+  local btn = U.minimapToggleButton
+  if not btn or btn.deleted then btn = find_window_by_name("SowMiniMapToggle") end
+  if not btn or btn.deleted then return end
+  local th = theme()
+  local hidden = type(sowui.group) == "table"
+    and type(sowui.group.hide_map) == "function" and sowui.group.hide_map()
+  local css = string.format(
+    "QLabel{ border: 1px solid %s; background-color: %s; border-radius: 4px; } QLabel::hover{ background-color: %s; }",
+    hidden and th.accent or th.border, hidden and th.tabActive or th.bg, th.hover)
+  pcall(function() btn:setStyleSheet(css) end)
+  pcall(function() btn:echo(hidden and "Карта: скрыта" or "Карта: видна",
+    hidden and th.accent or th.textDim, "c") end)
+end
+
+function U.minimapDockMinHeight()
+  local fs = U.minimapFontSize()
+  local lineH = fs
+  if U.minimapVisible and not U.minimapVisible.deleted then
+    local ok, _, fh = pcall(calcFontSize, U.minimapVisible.name, true)
+    fh = ok and tonumber(fh) or nil
+    if fh and fh > 0 then lineH = fh end
+  end
+  -- заголовок секции 20 + 15 строк карты + кнопка «Карта» 24 + запас 4
+  return 20 + 15 * lineH + 28
+end
+
 local function create_minimap_content(container)
   local parent = container and (container.Inside or container)
   if not parent then return false end
@@ -524,7 +591,7 @@ local function create_minimap_content(container)
   mm.font_size = fs
   local pane = Geyser.Container:new({
     name = "SowMiniMapPane",
-    x = 0, y = 0, width = "100%", height = "100%",
+    x = 0, y = 0, width = "100%", height = "100%-26",
   }, parent)
   if not pane then return false end
   local function make_console(name, hidden)
@@ -560,6 +627,21 @@ local function create_minimap_content(container)
     MM.attach(container, nil, pane, visible, stage)
   end
   if MM then MM.remove_from_main = mm.remove_from_main == true end
+  local toggle = Geyser.Label:new({
+    name = "SowMiniMapToggle",
+    x = 2, y = "100%-24", width = "100%-4", height = 22,
+    fontSize = 9, format = "c",
+  }, parent)
+  if toggle then
+    U.minimapToggleButton = toggle
+    toggle:setClickCallback(function()
+      if type(sowui.group) == "table" and type(sowui.group.toggle_hide_map) == "function" then
+        sowui.group.toggle_hide_map()
+      end
+      U.updateMinimapToggle()
+    end)
+    U.updateMinimapToggle()
+  end
   return true
 end
 
@@ -740,6 +822,12 @@ function U.styleAll()
   if U.sections.badges and not U.sections.badges.deleted then
     C.styleSection(U.sections.badges, th)
   end
+  if U.sections.group and not U.sections.group.deleted then
+    C.styleSection(U.sections.group, th)
+  end
+  if type(sowui.group) == "table" and type(sowui.group.style) == "function" then
+    pcall(sowui.group.style, th)
+  end
   if U.sections.minimap and not U.sections.minimap.deleted then
     C.styleSection(U.sections.minimap, th)
     U.style_minimap_container(U.sections.minimap, th, false)
@@ -771,6 +859,7 @@ function U.styleAll()
       if tonumber(cur) ~= mmFs then pcall(function() w:setFontSize(mmFs) end) end
     end
   end
+  U.updateMinimapToggle()
 end
 
 function U.refitSection(section)
@@ -799,6 +888,7 @@ function U.ensure_sections()
   if U.sections.map then U.sectionsByWindow[U.sections.map.name] = U.sections.map end
   if U.sections.chat then U.sectionsByWindow[U.sections.chat.name] = U.sections.chat end
   ensure_badges()
+  ensure_group()
   U.ensure_minimap_mode()
 end
 
@@ -811,6 +901,9 @@ function U.applyLayout()
     if C.attached then C.layout() end
   end)
   U.applying = false
+  if type(sowui.group) == "table" and type(sowui.group.reflow) == "function" then
+    pcall(sowui.group.reflow)
+  end
   local okw, w, h = pcall(getMainWindowSize)
   if okw and tonumber(w) and tonumber(h) then
     U.lastWinW, U.lastWinH = tonumber(w), tonumber(h)
@@ -839,6 +932,16 @@ function U.raiseContent()
   end
   if c.Inside and type(c.Inside.raiseAll) == "function" then
     pcall(function() c.Inside:raiseAll() end)
+  end
+  local l = C.docks and C.docks.left and C.docks.left.container
+  if l and not l.deleted then
+    if l.adjLabel then pcall(function() l.adjLabel:raise() end) end
+    for _, btn in ipairs({l.exitLabel, l.minimizeLabel}) do
+      if btn and type(btn.raise) == "function" then pcall(function() btn:raise() end) end
+    end
+    if l.Inside and type(l.Inside.raiseAll) == "function" then
+      pcall(function() l.Inside:raiseAll() end)
+    end
   end
   -- вытащенные наружу секции тоже поднимаем поверх
   for _, key in ipairs(L.sectionKeys) do
@@ -997,7 +1100,7 @@ function U.command(cmd, rest)
       (L.minimapDocked(s) and "dock" or "float"))
     emit("<yellow>sowui reset<reset> | <yellow>sowui width right|left N<reset> | <yellow>sowui minimap float|anchor<reset> | " ..
       "<yellow>sowui minimap dock [right|left] [col]<reset>")
-    emit("<yellow>sowui movecol right|left I left|right<reset> | <yellow>sowui move chat|map|badges|minimap right|left col|header<reset> | <yellow>sowui colwidth side I N<reset>")
+    emit("<yellow>sowui movecol right|left I left|right<reset> | <yellow>sowui move chat|map|group|badges|minimap right|left col|header<reset> | <yellow>sowui colwidth side I N<reset>")
     emit("<yellow>sowui newcol right|left section<reset> | <yellow>sowui delcol right|left I<reset> | <yellow>sowui reload<reset>")
     return
   end
@@ -1005,6 +1108,9 @@ function U.command(cmd, rest)
     U.settings = L.normalize(L.defaults())
     U.persist()
     if Chat and type(Chat.configure) == "function" then pcall(Chat.configure, Chat, U.settings.chat) end
+    if type(sowui.group) == "table" and type(sowui.group.configure) == "function" then
+      pcall(sowui.group.configure, sowui.group)
+    end
     U.applyLayout()
     emit("sowui: раскладка сброшена по умолчанию")
     return
@@ -1014,6 +1120,9 @@ function U.command(cmd, rest)
     U.settings = L.normalize(sowvar and sowvar.sowui or old)
     U.persist()
     if Chat and type(Chat.configure) == "function" then pcall(Chat.configure, Chat, U.settings.chat) end
+    if type(sowui.group) == "table" and type(sowui.group.configure) == "function" then
+      pcall(sowui.group.configure, sowui.group)
+    end
     U.applyLayout()
     emit("sowui: настройки перечитаны")
     return
@@ -1029,6 +1138,25 @@ function U.command(cmd, rest)
     U.persist()
     U.applyLayout()
     emit(string.format("sowui: ширина %s — %d%%", side, math.floor(frac * 100 + 0.5)))
+    return
+  end
+  if cmd == "group" then
+    local what, val = rest:lower():match("^(%a+)%s+(%a+)$")
+    if what == "mv" then
+      local on = (val == "on" or val == "1" or val == "true" or val == "вкл" or val == "да")
+      if type(sowui.group) == "table" and type(sowui.group.set_mv) == "function" then
+        pcall(sowui.group.set_mv, on)
+      else
+        U.settings.group.show_mv = on
+        if type(sowvar) == "table" and type(sowvar.sowui) == "table" then
+          sowvar.sowui.group = U.settings.group
+        end
+        U.persist()
+      end
+      emit("sowui: группа M/V — " .. (on and "вкл" or "выкл"))
+    else
+      emit("sowui group mv on|off")
+    end
     return
   end
   if cmd == "minimap" then
@@ -1132,7 +1260,7 @@ function U.command(cmd, rest)
   if cmd == "move" then
     local key, side, col = rest:lower():match("^(%a+)%s+(%a+)%s+(%w+)$")
     if not key or not side or not (side == "right" or side == "left") then
-      emit("sowui move chat|map|badges|minimap right|left col|header"); return
+      emit("sowui move chat|map|group|badges|minimap right|left col|header"); return
     end
     local targetCol = col == "header" and "header" or tonumber(col)
     if targetCol ~= "header" and not targetCol then
@@ -1161,7 +1289,7 @@ function U.command(cmd, rest)
   if cmd == "newcol" then
     local side, key = rest:lower():match("^(%a+)%s+(%a+)$")
     if not side or (side ~= "right" and side ~= "left") or not L.allowedSections[key] then
-      emit("sowui newcol right|left chat|map|badges|minimap"); return
+      emit("sowui newcol right|left chat|map|group|badges|minimap"); return
     end
     remove_section_config(U.settings, key)
     local dock = U.settings[side]
@@ -1246,6 +1374,9 @@ function U.start()
   end
   if Chat and type(Chat.configure) == "function" then
     pcall(Chat.configure, Chat, U.settings.chat)
+  end
+  if type(sowui.group) == "table" and type(sowui.group.configure) == "function" then
+    pcall(sowui.group.configure, sowui.group)
   end
   -- до появления BaseUI прячем плашки, чтобы не висели в углу сами по себе
   if type(BaseUI) ~= "table" or not BaseUI.container then
