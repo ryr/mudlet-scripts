@@ -15,6 +15,8 @@
 --   С → гг !к слов.све,
 --   П → гг !к обряд.очищ,
 --   Ф/У/З → сказ <имя> !осуш фляг.разру.закл.
+-- В первом пакете после боя всегда (после очистки) уходит гг !оде все —
+-- во время боя могут выбить оружие из рук.
 -- После отправки ждёт свежее обновление группы (sowui.group.data_version),
 -- при необходимости повторяет команды с паузой; по таймауту ставит бота на
 -- паузу (эквивалент «.бот пауза»).
@@ -167,18 +169,6 @@ local function has_group_command(cmds)
   return false
 end
 
-local function send_list(cmds)
-  local sent_any = false
-  local sent_log = {}
-  for _, cmd in ipairs(cmds) do
-    if Bot.send(cmd) then
-      sent_any = true
-      sent_log[#sent_log + 1] = cmd
-    end
-  end
-  return sent_any, sent_log
-end
-
 local function timeout_pause(G, A)
   local timeout = tonumber(Bot.config.groupCareTimeout) or 30
   local rows = G and G.rows or {}
@@ -300,7 +290,8 @@ function GC.gate()
 
   -- phase == "evaluate": свежая таблица группы
   local cmds = GC.plan(G.rows or {}, Bot.profile("char_name"))
-  if #cmds == 0 then
+  local equip_pending = not A.equip_sent
+  if #cmds == 0 and not equip_pending then
     GC.active = nil
     GC.done_room = room
     Bot.dbg("[группа] все рядом стоящие в порядке")
@@ -313,30 +304,47 @@ function GC.gate()
   end
   if Bot.coin_waiting and Bot.coin_waiting() then return false end
 
-  if has_group_command(cmds) then
-    local full = { "гг !очистить" }
-    for _, cmd in ipairs(cmds) do full[#full + 1] = cmd end
-    local sent_log = {}
+  local sent_log = {}
+  local sent_any = false
+  -- групповая очистка нужна перед гг !оде все и перед групповыми командами;
+  -- локальная очистить — один раз на клетку перед первой такой отправкой
+  local need_clear = equip_pending or has_group_command(cmds)
+  if need_clear then
     if not A.self_cleared then
-      -- перед первой отправкой гг !очистить локальная очистка; ждать её
-      -- подтверждение не нужно — сервер выполняет очистку раньше остальных команд
+      -- ждать подтверждение очистки не нужно — очистка выполняется раньше
+      -- остальных команд
       if not Bot.send("очистить") then return false end
       A.self_cleared = true
       sent_log[#sent_log + 1] = "очистить"
+      sent_any = true
     end
-    local sent_any, log = send_list(full)
-    if not sent_any then return false end
-    for _, cmd in ipairs(log) do sent_log[#sent_log + 1] = cmd end
-    Bot.dbg("[группа] отправлено: " .. table.concat(sent_log, " | "))
-    A.last_send_at = now
-    A.wait_version = ver
-    A.phase = "wait"
-    A.next_refresh_at = now + refresh_delay
-    return false
+    if not Bot.send("гг !очистить") then return false end
+    sent_log[#sent_log + 1] = "гг !очистить"
+    sent_any = true
   end
-  local sent_any, sent_log = send_list(cmds)
+  if equip_pending then
+    -- после боя перед ходом всегда возвращаем экипировку всей группе:
+    -- во время боя могли выбить оружие из рук
+    if not Bot.send("гг !оде все") then return false end
+    A.equip_sent = true
+    sent_log[#sent_log + 1] = "гг !оде все"
+    sent_any = true
+  end
+  for _, cmd in ipairs(cmds) do
+    if Bot.send(cmd) then
+      sent_log[#sent_log + 1] = cmd
+      sent_any = true
+    end
+  end
   if not sent_any then return false end
   Bot.dbg("[группа] отправлено: " .. table.concat(sent_log, " | "))
+  if #cmds == 0 then
+    -- лечить нечего: отправлен только пакет с гг !оде все, ждать обновление
+    -- группы не нужно
+    GC.active = nil
+    GC.done_room = room
+    return true
+  end
   A.last_send_at = now
   A.wait_version = ver
   A.phase = "wait"

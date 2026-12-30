@@ -5193,9 +5193,10 @@ advance(0.1)
 check(Bot.groupCare.gate() == false and G.refresh_count == 1 and #sent == 0,
   "группа: gate просит свежую таблицу и не пускает дальше")
 G.data_version = 2
-check(Bot.groupCare.gate() == false and #sent == 3 and
-  sent[1] == "очистить" and sent[2] == "гг !очистить" and sent[3] == "гг !к обряд.очищ",
-  "группа: очистить, гг !очистить и команда ушли разом без ожидания")
+check(Bot.groupCare.gate() == false and #sent == 4 and
+  sent[1] == "очистить" and sent[2] == "гг !очистить" and
+  sent[3] == "гг !оде все" and sent[4] == "гг !к обряд.очищ",
+  "группа: очистить, гг !очистить, гг !оде все и команда ушли разом без ожидания")
 advance(1.6)
 Bot.groupCare.gate()
 check(G.refresh_count >= 2, "группа: после паузы запрошено обновление таблицы")
@@ -5205,7 +5206,7 @@ check(Bot.groupCare.gate() == true,
   "группа: аффект спал в свежей таблице — маршрут отпущен")
 check(Bot.groupCare.gate() == true, "группа: для этой клетки проверка уже выполнена")
 
--- только сказ (Ф/У/З): гг !очистить не нужен
+-- только сказ (Ф/У/З): пакет с очисткой и гг !оде все всё равно уходит первым
 Bot.groupCare.reset()
 G.rows = { grow("Барг", "Стоит", ""), grow("Мряка", "Стоит", "Ф") }
 G.data_version = 4
@@ -5214,8 +5215,9 @@ sent = {}
 check(Bot.groupCare.gate() == false, "группа: сказ — старт")
 G.data_version = 5
 Bot.groupCare.gate()
-check(#sent == 1 and sent[1] == "сказ Мряка !осуш фляг.разру.закл",
-  "группа: для одного сказа гг !очистить не отправляется")
+check(#sent == 4 and sent[1] == "очистить" and sent[2] == "гг !очистить" and
+  sent[3] == "гг !оде все" and sent[4] == "сказ Мряка !осуш фляг.разру.закл",
+  "группа: сказ — очистить, гг !очистить, гг !оде все и сказ")
 
 -- повтор с паузой, пока аффект не спадает
 Bot.groupCare.reset()
@@ -5225,17 +5227,43 @@ sent = {}
 check(Bot.groupCare.gate() == false, "группа: повтор — старт")
 G.data_version = 11
 Bot.groupCare.gate()
-check(#sent == 3 and sent[1] == "очистить" and sent[2] == "гг !очистить" and sent[3] == "гг !к обряд.очищ",
-  "группа: повтор — очистить + гг !очистить + команда разом")
+check(#sent == 4 and sent[1] == "очистить" and sent[2] == "гг !очистить" and
+  sent[3] == "гг !оде все" and sent[4] == "гг !к обряд.очищ",
+  "группа: повтор — очистить + гг !очистить + гг !оде все + команда разом")
 advance(1.6)
 G.data_version = 12
 Bot.groupCare.gate()
-check(#sent == 3, "группа: повтор — раньше groupCareRepeat не повторяем")
+check(#sent == 4, "группа: повтор — раньше groupCareRepeat не повторяем")
 advance(1.6)
 G.data_version = 13
 Bot.groupCare.gate()
-check(#sent == 5 and sent[4] == "гг !очистить" and sent[5] == "гг !к обряд.очищ",
-  "группа: повтор — локальную очистить не шлём, сразу гг !очистить + команда")
+check(#sent == 6 and sent[5] == "гг !очистить" and sent[6] == "гг !к обряд.очищ",
+  "группа: повтор — локальную очистить и гг !оде все не шлём, сразу гг !очистить + команда")
+
+-- аффектов лечить нечего: гг !оде все уходит после очистки, и ждать
+-- обновления группы не нужно — маршрут отпускают сразу
+Bot.groupCare.reset()
+G.rows = { grow("Барг", "Стоит", ""), grow("Мряка", "Стоит", "") }
+G.data_version = 30
+sent = {}
+check(Bot.groupCare.gate() == false, "группа: без аффектов — старт")
+G.data_version = 31
+check(Bot.groupCare.gate() == true and #sent == 3 and
+  sent[1] == "очистить" and sent[2] == "гг !очистить" and sent[3] == "гг !оде все",
+  "группа: без аффектов — очистить, гг !очистить, гг !оде все и сразу дальше")
+check(Bot.groupCare.gate() == true and #sent == 3,
+  "группа: без аффектов — для клетки проверка уже выполнена")
+
+-- новый бой в той же клетке снова шлёт очистку и гг !оде все
+Bot.groupCare.on_fight()
+G.data_version = 33
+sent = {}
+check(Bot.groupCare.gate() == false and #sent == 0,
+  "группа: новый бой в клетке — снова старт проверки")
+G.data_version = 34
+check(Bot.groupCare.gate() == true and #sent == 3 and
+  sent[1] == "очистить" and sent[2] == "гг !очистить" and sent[3] == "гг !оде все",
+  "группа: новый бой в клетке — очистить + гг !очистить + гг !оде все снова")
 
 -- таймаут: поле не спало — бот на паузе (.бот пауза)
 Bot.groupCare.reset()
