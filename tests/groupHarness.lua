@@ -182,6 +182,40 @@ check(#sent == 2, "ручное обновление отправляет ком
 G.stop()
 check(G.timer == nil and G.handler == nil, "stop снимает таймер и обработчик подключения")
 
+-- ===== 6b. многословное имя и подсчёт игроков/петов =====
+local PETROW = " 1 Дух мироздания     #####  #####  #####  Стоит       Д     Н   Н    Н    Н     Н     Н    Н    Н   Н  "
+local petHeader = G.parse_header(HEADER)
+local petRow = G.parse_row(PETROW, petHeader, 0)
+check(petRow ~= nil and petRow.name == "Дух мироздания" and petRow.n == "",
+  "многословное имя в таблице разобрано целиком")
+check(petRow and petRow.h and petRow.h.text == "#####" and petRow.pos == "Стоит",
+  "многословное имя: H и позиция на месте")
+
+local petList = { "носферату", "кракен", "дух мироздания", "грозовой гигант", "драколич" }
+local crow = {
+  { name = "Барг", effects = { { letter = "Р", on = true } } },
+  { name = "Мряка", effects = { { letter = "Р", on = true } } },
+  { name = "Дух мироздания", effects = { { letter = "Р", on = true } } },
+  { name = "Кракен", effects = { { letter = "Р", on = true } } },
+  { name = "Грозовой   гигант", effects = { { letter = "Р", on = true } } },
+  { name = "носферату", effects = { { letter = "Р", on = false } } },
+  { name = "Далеко", effects = { { letter = "Р", on = false } } },
+  { name = "Драколич", effects = { { letter = "Р", on = true } } },
+}
+local pcount, petc = G.counts(crow, petList)
+check(pcount == 2 and petc == 4,
+  "counts: только Рядом; игроки с собой = 2, петы = 4 (включая Драколич), регистр/пробелы учтены (" ..
+  tostring(pcount) .. "/" .. tostring(petc) .. ")")
+local p0, pet0 = G.counts({ { name = "Далеко", effects = { { letter = "Р", on = false } } },
+  { name = "носферату", effects = { { letter = "Р", on = false } } } }, petList)
+check(p0 == 1 and pet0 == 0, "counts: своих рядом нет — group_count всё равно 1")
+
+sowvar = { pet_names = petList, group_count = 99, pet_count = 99 }
+G.rows = crow
+G.update_counts()
+check(sowvar.group_count == 2 and sowvar.pet_count == 4,
+  "update_counts записывает числа в sowvar.group_count/pet_count")
+
 -- ===== 7. перезагрузка модуля =====
 local gen_before, rows_before = G.gen, #G.rows
 assert(loadfile(MODULE_PATH))()

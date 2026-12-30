@@ -40,6 +40,11 @@ local function sendCommand(cmd)
 end
 
 if matches.char == "Вы" then
+  -- своё «!очистить» не выполняем: иначе локальный «очистить» снимает из
+  -- очереди следующие команды, отправленные вместе с «гг !очистить»
+  if tostring(matches.command or ""):match("^%s*очистить%s*$") then
+    return
+  end
   sendCommand(matches.command)
   return
 end

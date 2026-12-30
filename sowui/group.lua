@@ -309,6 +309,88 @@ local function capture_colors(base, chars, start_idx, end_idx)
   return out
 end
 
+local function lower_text(s)
+  local t = trim(s or ""):gsub("%s+", " ")
+  if type(utf8) == "table" and type(utf8.lower) == "function" then
+    local ok, res = pcall(utf8.lower, t)
+    if ok and type(res) == "string" then return res end
+  end
+  -- запасной вариант для Lua без luautf8: кириллица А-Я/Ё -> а-я/ё
+  local out, i, n = {}, 1, #t
+  while i <= n do
+    local b = t:byte(i)
+    if b == 0xD0 and i + 1 <= n then
+      local b2 = t:byte(i + 1)
+      if b2 >= 0x90 and b2 <= 0x9F then
+        out[#out + 1] = string.char(0xD0, b2 + 0x20)
+      elseif b2 == 0x81 then
+        out[#out + 1] = string.char(0xD1, 0x91)
+      elseif b2 >= 0xA0 and b2 <= 0xAF then
+        out[#out + 1] = string.char(0xD1, b2 - 0x20)
+      else
+        out[#out + 1] = t:sub(i, i + 1)
+      end
+      i = i + 2
+    elseif b == 0xD1 and i + 1 <= n then
+      local b2 = t:byte(i + 1)
+      if b2 >= 0x80 and b2 <= 0x8F then
+        out[#out + 1] = string.char(0xD1, b2 + 0x20)
+      elseif b2 == 0x91 then
+        out[#out + 1] = string.char(0xD0, 0xB1)
+      else
+        out[#out + 1] = t:sub(i, i + 1)
+      end
+      i = i + 2
+    else
+      out[#out + 1] = string.char(b):lower()
+      i = i + 1
+    end
+  end
+  return table.concat(out)
+end
+
+local function row_nearby(row)
+  for _, ef in ipairs((type(row) == "table" and row.effects) or {}) do
+    if ef.on == true then
+      if ef.letter == "Р" or ef.name == "Рядом" or ef.name == "Ряд" then return true end
+    end
+  end
+  return false
+end
+
+-- Посчитать игроков и петов по строкам таблицы: только Рядом; петы — по
+-- именам из sowvar.pet_names (регистр/лишние пробелы не важны).
+function Group.counts(rows, pet_names)
+  local pets = {}
+  for _, name in ipairs(type(pet_names) == "table" and pet_names or {}) do
+    local key = lower_text(name)
+    if key ~= "" then pets[key] = true end
+  end
+  local players, pet_count = 0, 0
+  for _, row in ipairs(rows or {}) do
+    if type(row) == "table" and row_nearby(row) then
+      local key = lower_text(row.name or "")
+      if pets[key] then
+        pet_count = pet_count + 1
+      else
+        players = players + 1
+      end
+    end
+  end
+  if players < 1 then players = 1 end
+  return players, pet_count
+end
+
+function Group.update_counts()
+  local rows = Group.rows or {}
+  if #rows == 0 then return false end
+  sowvar = type(sowvar) == "table" and sowvar or {}
+  local players, pets = Group.counts(rows, sowvar.pet_names)
+  sowvar.group_count = players
+  sowvar.pet_count = pets
+  return true
+end
+
 -- Разобрать строку участника по колонкам заголовка. Возвращает nil, если
 -- строка не похожа на строку нашей таблицы (нет полоски H).
 function Group.parse_row(line, header, base)
@@ -332,47 +414,43 @@ function Group.parse_row(line, header, base)
   end
   if not bars.h then return nil end
 
-  -- имя: первый нечисловой токен до полоски H (пропускает номер строки и N;
-  -- строка с обрывом связи может начинаться с «*» вплотную к имени)
-  local name_tok
-  for _, tok in ipairs(tokens) do
-    if tok.start < bars.h.start then
-      if tok.text == "*" then
-        name_tok = tok
-        break
-      elseif not tok.text:match("^%d+$") then
-        name_tok = tok
-        break
-      end
-    end
-  end
-  if not name_tok then return nil end
-  local name = name_tok.text
+  -- имя: весь текст до N/H (может быть многословным, с «*» ЛД вплотную или
+  -- отдельно и с номером строки перед ним)
   local ld = false
-  if name == "*" then
-    for _, tok in ipairs(tokens) do
-      if tok.start >= name_tok["end"] and tok.start < bars.h.start
-         and tok.text ~= "*" and not tok.text:match("^%d+$") then
-        name = tok.text
-        name_tok = tok
-        ld = true
-        break
-      end
-    end
-  elseif name:sub(1, 1) == "*" then
-    ld = true
-    name = name:sub(2)
-  end
-
-  -- N — число между именем и полоской H; может отсутствовать
+  local name_start, name_end
   local n = ""
   for _, tok in ipairs(tokens) do
-    if tok.start >= name_tok["end"] and tok.start < bars.h.start
-       and tok.text:match("^%d+$") then
-      n = tok.text
-      break
+    if tok.start >= bars.h.start then break end
+    if not name_start then
+      if tok.text == "*" then
+        ld = true
+      elseif tok.text:match("^%d+$") then
+        -- номер строки перед именем
+      else
+        local t = tok.text
+        if t:sub(1, 1) == "*" then
+          ld = true
+          name_start = tok.start + 1
+          name_end = tok["end"]
+        else
+          name_start = tok.start
+          name_end = tok["end"]
+        end
+      end
+    else
+      if tok.text:match("^%d+$") then
+        n = tok.text
+        break
+      elseif tok.text == "*" then
+        -- не часть имени
+      else
+        name_end = tok["end"]
+      end
     end
   end
+  if not name_start or not name_end or name_end <= name_start then return nil end
+  local name = trim(table.concat(chars, "", name_start + 1, name_end))
+  if name == "" then return nil end
 
   local function make_bar(key)
     local tok = bars[key]
@@ -451,6 +529,7 @@ function Group.finish()
     Group.rows = rows
     Group.data_version = (Group.data_version or 0) + 1
     Group.updated_at = os.time and os.time() or 0
+    Group.update_counts()
     Group.render()
     return true
   end

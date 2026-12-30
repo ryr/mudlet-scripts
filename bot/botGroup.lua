@@ -160,16 +160,6 @@ function GC.on_room(room)
   GC.reset()
 end
 
--- пришла строка «Очередь команд очищена.» — можно слать остальные команды
-function GC.on_line(line)
-  local A = GC.active
-  if not A or (A.phase ~= "clear_wait" and A.phase ~= "self_clear_wait") then return end
-  local s = fold(line or "")
-  if s:find(fold("Очередь команд очищена"), 1, true) then
-    A.clear_confirmed = Bot.now()
-  end
-end
-
 local function has_group_command(cmds)
   for _, cmd in ipairs(cmds) do
     if cmd:match("^гг%s*!") then return true end
@@ -297,40 +287,6 @@ function GC.gate()
     end
   end
 
-  if A.phase == "self_clear_wait" then
-    local wait_sec = tonumber(Bot.config.groupCareClearWait) or 1.5
-    if A.clear_confirmed or now - (A.clear_sent_at or now) >= wait_sec then
-      A.clear_confirmed = nil
-      if not Bot.send("гг !очистить") then return false end
-      Bot.dbg("[группа] отправлено: гг !очистить")
-      A.self_cleared = true
-      A.phase = "clear_wait"
-      A.clear_sent_at = now
-      return false
-    end
-    return false
-  end
-
-  if A.phase == "clear_wait" then
-    local wait_sec = tonumber(Bot.config.groupCareClearWait) or 1.5
-    if A.clear_confirmed or now - (A.clear_sent_at or now) >= wait_sec then
-      local pending = A.pending or {}
-      A.pending, A.clear_confirmed = nil, nil
-      local sent_any, sent_log = send_list(pending)
-      if not sent_any then
-        A.phase = "evaluate"
-        return false
-      end
-      Bot.dbg("[группа] после очистки отправлено: " .. table.concat(sent_log, " | "))
-      A.last_send_at = now
-      A.wait_version = ver
-      A.phase = "wait"
-      A.next_refresh_at = now + refresh_delay
-      return false
-    end
-    return false
-  end
-
   if A.phase == "cooldown" then
     if ver > A.eval_version then
       A.phase = "evaluate"
@@ -358,22 +314,24 @@ function GC.gate()
   if Bot.coin_waiting and Bot.coin_waiting() then return false end
 
   if has_group_command(cmds) then
-    A.pending = cmds
+    local full = { "гг !очистить" }
+    for _, cmd in ipairs(cmds) do full[#full + 1] = cmd end
+    local sent_log = {}
     if not A.self_cleared then
-      -- перед первой отправкой гг !очистить очищаем свою очередь локально
-      -- и дожидаемся «Очередь команд очищена.»
+      -- перед первой отправкой гг !очистить локальная очистка; ждать её
+      -- подтверждение не нужно — сервер выполняет очистку раньше остальных команд
       if not Bot.send("очистить") then return false end
-      Bot.dbg("[группа] отправлено: очистить")
-      A.phase = "self_clear_wait"
-      A.clear_sent_at = now
-      A.clear_confirmed = nil
-      return false
+      A.self_cleared = true
+      sent_log[#sent_log + 1] = "очистить"
     end
-    if not Bot.send("гг !очистить") then return false end
-    Bot.dbg("[группа] отправлено: гг !очистить")
-    A.phase = "clear_wait"
-    A.clear_sent_at = now
-    A.clear_confirmed = nil
+    local sent_any, log = send_list(full)
+    if not sent_any then return false end
+    for _, cmd in ipairs(log) do sent_log[#sent_log + 1] = cmd end
+    Bot.dbg("[группа] отправлено: " .. table.concat(sent_log, " | "))
+    A.last_send_at = now
+    A.wait_version = ver
+    A.phase = "wait"
+    A.next_refresh_at = now + refresh_delay
     return false
   end
   local sent_any, sent_log = send_list(cmds)

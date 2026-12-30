@@ -918,7 +918,12 @@ function U.syncMainWrap()
   local ok, cols = pcall(getColumnCount, "main")
   cols = tonumber(cols)
   if not ok or not cols or cols <= 0 then return end
-  local wrap = math.max(40, cols - 1)
+  -- один столбец — запас на округление ширины, ещё четыре — под вертикальный
+  -- скроллбар основного вывода и его рамку, иначе текст заходит под него
+  local reserved = 1
+  local okb, visible = pcall(getScrollBarVisible, "main")
+  if okb and visible then reserved = reserved + 5 end
+  local wrap = math.max(40, cols - reserved)
   local ok2, cur = pcall(getWindowWrap, "main")
   if not ok2 or tonumber(cur) ~= wrap then
     pcall(setWindowWrap, "main", wrap)

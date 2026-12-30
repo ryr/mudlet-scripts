@@ -5193,17 +5193,9 @@ advance(0.1)
 check(Bot.groupCare.gate() == false and G.refresh_count == 1 and #sent == 0,
   "группа: gate просит свежую таблицу и не пускает дальше")
 G.data_version = 2
-check(Bot.groupCare.gate() == false and #sent == 1 and sent[1] == "очистить",
-  "группа: перед первой гг !очистить сначала отдельно отправлена локальная команда очистить")
-Bot.groupCare.on_line("Очередь команд очищена.")
-check(Bot.groupCare.gate() == false and #sent == 2 and sent[2] == "гг !очистить",
-  "группа: после локальной очистки отправлена только гг !очистить")
-check(Bot.groupCare.gate() == false and #sent == 2,
-  "группа: остальные команды не уходят до подтверждения очистки")
-Bot.groupCare.on_line("Очередь команд очищена.")
 check(Bot.groupCare.gate() == false and #sent == 3 and
-  sent[3] == "гг !к обряд.очищ",
-  "группа: после «Очередь команд очищена.» отправлена команда П")
+  sent[1] == "очистить" and sent[2] == "гг !очистить" and sent[3] == "гг !к обряд.очищ",
+  "группа: очистить, гг !очистить и команда ушли разом без ожидания")
 advance(1.6)
 Bot.groupCare.gate()
 check(G.refresh_count >= 2, "группа: после паузы запрошено обновление таблицы")
@@ -5233,16 +5225,8 @@ sent = {}
 check(Bot.groupCare.gate() == false, "группа: повтор — старт")
 G.data_version = 11
 Bot.groupCare.gate()
-check(#sent == 1 and sent[1] == "очистить",
-  "группа: повтор — первая отправка локальная очистить")
-Bot.groupCare.on_line("Очередь команд очищена.")
-Bot.groupCare.gate()
-check(#sent == 2 and sent[2] == "гг !очистить",
-  "группа: повтор — затем гг !очистить")
-Bot.groupCare.on_line("Очередь команд очищена.")
-Bot.groupCare.gate()
-check(#sent == 3 and sent[3] == "гг !к обряд.очищ",
-  "группа: повтор — после очистки отправлена команда")
+check(#sent == 3 and sent[1] == "очистить" and sent[2] == "гг !очистить" and sent[3] == "гг !к обряд.очищ",
+  "группа: повтор — очистить + гг !очистить + команда разом")
 advance(1.6)
 G.data_version = 12
 Bot.groupCare.gate()
@@ -5250,12 +5234,8 @@ check(#sent == 3, "группа: повтор — раньше groupCareRepeat �
 advance(1.6)
 G.data_version = 13
 Bot.groupCare.gate()
-check(#sent == 4 and sent[4] == "гг !очистить",
-  "группа: повтор — локальную очистить второй раз не шлём, только гг !очистить")
-Bot.groupCare.on_line("Очередь команд очищена.")
-Bot.groupCare.gate()
-check(#sent == 5 and sent[5] == "гг !к обряд.очищ",
-  "группа: повтор — после паузы команды отправлены снова")
+check(#sent == 5 and sent[4] == "гг !очистить" and sent[5] == "гг !к обряд.очищ",
+  "группа: повтор — локальную очистить не шлём, сразу гг !очистить + команда")
 
 -- таймаут: поле не спало — бот на паузе (.бот пауза)
 Bot.groupCare.reset()
@@ -5297,6 +5277,40 @@ Bot.on_msdp_room()
 msdp.ROOM = { VNUM = "778", NAME = "Сосед", EXITS = {} }
 Bot.on_msdp_room()
 check(Bot.cellFought == false, "группа: смена комнаты сбрасывает флаг боя")
+end)()
+
+;(function()
+  local cp = string.char(0xEF, 0xF3, 0xF1, 0xF2, 0xEE, 0xF8, 0xE8)
+  check(Bot.ansi_name_to_utf8(cp, 1251) == "пустоши",
+    "windows: имя из CP1251 декодируется в UTF-8")
+  check(Bot.decode_fs_name("уже_utf8") == "уже_utf8",
+    "windows: валидный UTF-8 не меняется")
+  local old_getcp = getWindowsCodepage
+  local old_lfs = lfs
+  local zone_name = "пустоши"
+  local f = assert(io.open(Bot.zone_path(zone_name), "wb"))
+  f:write("return { entry = { vnum = '1', dir = 'юг' }, steps = {} }\n")
+  f:close()
+  getWindowsCodepage = function() return 1251 end
+  lfs = {
+    dir = function()
+      local list = { ".", "..", cp .. ".lua" }
+      local i = 0
+      return function()
+        i = i + 1
+        return list[i]
+      end
+    end,
+  }
+  local names = Bot.zone_files()
+  local found = false
+  for _, n in ipairs(names or {}) do if n == zone_name then found = true end end
+  check(found, "windows: zone_files возвращает UTF-8 имя из CP1251 листинга")
+  lfs = old_lfs
+  getWindowsCodepage = old_getcp
+  local data = found and Bot.read_zone(zone_name) or nil
+  check(data ~= nil, "windows: зона читается по декодированному имени")
+  pcall(os.remove, Bot.zone_path(zone_name))
 end)()
 
 io.write("\nИтог: ", errors == 0 and "все проверки пройдены" or (errors .. " ошибок"), "\n")

@@ -82,7 +82,6 @@ local config_defaults = {
   groupCareRepeat   = 3,    -- сек: пауза перед повтором команд
   groupCareRefreshDelay = 1.5, -- сек: пауза после команд перед запросом группы
   groupCareRefreshEvery = 2,   -- сек: повтор запроса группы, если ответа нет
-  groupCareClearWait = 1.5,    -- сек: ждём «Очередь команд очищена.» после гг !очистить
   -- Слепота: сервер показывает «Здесь темно…», а look обрабатывается вне очереди
   -- и приходит раньше заклинания снятия — бот «видит» пустую комнату. Пока не
   -- прозрели, маршрут стоит; через blindWait пробуем снять слепоту сами.
@@ -1390,9 +1389,6 @@ function Bot.on_text_line(line)
     Bot.dbg("[room] служебная строка Mudlet: " .. line)
     return
   end
-  if Bot.groupCare and type(Bot.groupCare.on_line) == "function" then
-    pcall(Bot.groupCare.on_line, line)
-  end
   -- промпт ловим здесь же: prompt-триггер в этой сборке Mudlet не даёт строку
   if Bot.is_prompt_line(line) then
     if Bot.probe and Bot.probe.open then
@@ -1915,6 +1911,105 @@ local function zone_shell_quote(s)
   return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
 end
 
+local CP1251_SPECIAL = {
+  [0x80]=0x0402,[0x81]=0x0403,[0x82]=0x201A,[0x83]=0x0453,[0x84]=0x201E,
+  [0x85]=0x2026,[0x86]=0x2020,[0x87]=0x2021,[0x88]=0x20AC,[0x89]=0x2030,
+  [0x8A]=0x0409,[0x8B]=0x2039,[0x8C]=0x040A,[0x8D]=0x040C,[0x8E]=0x040B,
+  [0x8F]=0x040F,[0x90]=0x0452,[0x91]=0x2018,[0x92]=0x2019,[0x93]=0x201C,
+  [0x94]=0x201D,[0x95]=0x2022,[0x96]=0x2013,[0x97]=0x2014,[0x99]=0x2122,
+  [0x9A]=0x0459,[0x9B]=0x203A,[0x9C]=0x045A,[0x9D]=0x045C,[0x9E]=0x045B,
+  [0x9F]=0x045F,[0xA0]=0x00A0,[0xA1]=0x040E,[0xA2]=0x045E,[0xA3]=0x0408,
+  [0xA4]=0x00A4,[0xA5]=0x0490,[0xA6]=0x00A6,[0xA7]=0x00A7,[0xA8]=0x0401,
+  [0xA9]=0x00A9,[0xAA]=0x0404,[0xAB]=0x00AB,[0xAC]=0x00AC,[0xAD]=0x00AD,
+  [0xAE]=0x00AE,[0xAF]=0x0407,[0xB0]=0x00B0,[0xB1]=0x00B1,[0xB2]=0x0406,
+  [0xB3]=0x0456,[0xB4]=0x0491,[0xB5]=0x00B5,[0xB6]=0x00B6,[0xB7]=0x00B7,
+  [0xB8]=0x0451,[0xB9]=0x2116,[0xBA]=0x0454,[0xBB]=0x00BB,[0xBC]=0x0458,
+  [0xBD]=0x0405,[0xBE]=0x0455,[0xBF]=0x0457,
+}
+
+local function utf8_from_cp(cp)
+  if cp < 0x80 then
+    return string.char(cp)
+  elseif cp < 0x800 then
+    return string.char(0xC0 + math.floor(cp / 0x40), 0x80 + cp % 0x40)
+  elseif cp < 0x10000 then
+    return string.char(0xE0 + math.floor(cp / 0x1000),
+      0x80 + math.floor(cp / 0x40) % 0x40, 0x80 + cp % 0x40)
+  end
+  return string.char(0xF0 + math.floor(cp / 0x40000),
+    0x80 + math.floor(cp / 0x1000) % 0x40,
+    0x80 + math.floor(cp / 0x40) % 0x40, 0x80 + cp % 0x40)
+end
+
+local function valid_utf8(s)
+  local i, n = 1, #s
+  while i <= n do
+    local b = s:byte(i)
+    if b < 0x80 then
+      i = i + 1
+    elseif b >= 0xC2 and b <= 0xDF then
+      local b2 = s:byte(i + 1)
+      if not b2 or b2 < 0x80 or b2 > 0xBF then return false end
+      i = i + 2
+    elseif b >= 0xE0 and b <= 0xEF then
+      local b2, b3 = s:byte(i + 1, i + 2)
+      if not b2 or not b3 or b2 < 0x80 or b2 > 0xBF or b3 < 0x80 or b3 > 0xBF then
+        return false
+      end
+      if (b == 0xE0 and b2 < 0xA0) or (b == 0xED and b2 >= 0xA0) then return false end
+      i = i + 3
+    elseif b >= 0xF0 and b <= 0xF4 then
+      local b2, b3, b4 = s:byte(i + 1, i + 3)
+      if not b2 or not b3 or not b4 or b2 < 0x80 or b2 > 0xBF or
+         b3 < 0x80 or b3 > 0xBF or b4 < 0x80 or b4 > 0xBF then
+        return false
+      end
+      if (b == 0xF0 and b2 < 0x90) or (b == 0xF4 and b2 >= 0x90) then return false end
+      i = i + 4
+    else
+      return false
+    end
+  end
+  return true
+end
+
+-- Имя файла из Windows ANSI (CP1251) -> UTF-8. Mudlet's utf8_filenames
+-- конвертирует только входные пути, а lfs.dir отдаёт имена в ANSI.
+function Bot.ansi_name_to_utf8(name, codepage)
+  name = tostring(name or "")
+  if codepage and tonumber(codepage) ~= 1251 then return name end
+  local out = {}
+  for i = 1, #name do
+    local b = name:byte(i)
+    local cp
+    if b < 0x80 then
+      cp = b
+    elseif b >= 0xC0 then
+      cp = 0x0410 + (b - 0xC0)
+    else
+      cp = CP1251_SPECIAL[b] or b
+    end
+    out[#out + 1] = utf8_from_cp(cp)
+  end
+  return table.concat(out)
+end
+
+function Bot.decode_fs_name(name)
+  name = tostring(name or "")
+  if name == "" or valid_utf8(name) then return name end
+  local cp
+  if type(getWindowsCodepage) == "function" then
+    local ok, val = pcall(getWindowsCodepage)
+    if ok then cp = tonumber(val) end
+  end
+  if not cp and type(getOS) == "function" then
+    local ok, osname = pcall(getOS)
+    if ok and tostring(osname):lower():find("win", 1, true) then cp = 1251 end
+  end
+  if cp == 1251 then return Bot.ansi_name_to_utf8(name, 1251) end
+  return name
+end
+
 local function zone_lfs()
   local lib = lfs
   if lib and lib.dir then return lib end
@@ -1934,9 +2029,13 @@ function Bot.zone_files()
     if ok and iter then
       listed = pcall(function()
         for entry in iter, state, init do
-          local name = tostring(entry):match("^(.+)%.lua$")
-          if name and name ~= "" and not name:match("%.trigger$") then
-            names[#names + 1] = name
+          local raw = tostring(entry)
+          if raw ~= "." and raw ~= ".." then
+            local full = Bot.decode_fs_name(raw)
+            local name = full:match("^(.+)%.lua$")
+            if name and name ~= "" and not name:match("%.trigger$") then
+              names[#names + 1] = name
+            end
           end
         end
       end)
@@ -1953,7 +2052,8 @@ function Bot.zone_files()
       if read_ok then
         listed = true
         for line in tostring(text):gmatch("[^\r\n]+") do
-          local name = line:match("^(.+)%.lua$")
+          local full = Bot.decode_fs_name(line)
+          local name = full:match("^(.+)%.lua$")
           if name and name ~= "" and not name:match("%.trigger$") then
             names[#names + 1] = name
           end

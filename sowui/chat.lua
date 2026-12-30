@@ -267,6 +267,14 @@ local function scrollbar_stylesheet()
         id, profile, name, lowerH, lowerH, lowerH)
     end
   end
+  -- такой же тонкий скроллбар и у основного вывода (его TConsole лежит в
+  -- QWidget#layer); чат-консоли уже покрыты отдельными правилами выше
+  blocks[#blocks + 1] = string.format(
+    "QWidget#layer QScrollBar:vertical { width: %dpx; min-width: %dpx; max-width: %dpx; background: transparent; margin: 0px; }\n" ..
+    "QWidget#layer QScrollBar::handle:vertical { background: rgba(150,160,171,150); border-radius: 3px; min-height: 18px; }\n" ..
+    "QWidget#layer QScrollBar::add-line:vertical, QWidget#layer QScrollBar::sub-line:vertical { height: 0px; }\n" ..
+    "QWidget#layer QScrollBar::add-page:vertical, QWidget#layer QScrollBar::sub-page:vertical { background: transparent; }",
+    w, w, w, w)
   return table.concat(blocks, "\n")
 end
 

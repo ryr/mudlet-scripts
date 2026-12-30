@@ -61,9 +61,13 @@ sowvar.is_necromancer = sowvar.is_necromancer or false
 -- контейнер для ингридиентов
 sowvar.bag = sowvar.bag or "ххх"
 
--- кол-во игроков/петов в группе
+-- кол-во игроков/петов в группе (считается по таблице sowui.group)
 sowvar.group_count = sowvar.group_count or 1
 sowvar.pet_count = sowvar.pet_count or 0
+-- имена петов: при подсчете петов из таблицы группы (только Рядом)
+sowvar.pet_names = sowvar.pet_names or {
+  "носферату", "кракен", "дух мироздания", "грозовой гигант", "драколич",
+}
 
 -- ингредиент для посоха
 sowvar.staff_ingr = sowvar.staff_ingr or "ххх"
