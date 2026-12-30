@@ -16,6 +16,7 @@
 | [botCore.lua](botCore.lua) | Ядро: запись маршрута, правила зон (all/list, kill/aggro/noattack), `.бот ...`, MSDP/промпт, круг зон, статистика |
 | [botWalk.lua](botWalk.lua) | Пошаговый проход: ход → ack по VNUM, ресинк, recovery, двери |
 | [botCombat.lua](botCombat.lua) | Бой по номеру существа (удар профиля), грейс до боевого промпта, лимит попыток |
+| [botGroup.lua](botGroup.lua) | Проверка согруппников после боя в клетке по `sowui.group.rows`: команды снятия аффектов (перед первой `гг !очистить` — локальная `очистить`, затем `гг !очистить`, каждый раз ждём «Очередь команд очищена.»), ожидание обновления группы, пауза по таймауту |
 | [mapperEchoFix.lua](mapperEchoFix.lua) | Скрипт `MapperEchoFix`: убирает `getCurrentLine()` из `generic_mapper` (`map.echo`/`map.echon`), сохраняя гейт `map debug` |
 | [zones/](zones/) | Записанные маршруты зон (`<зона>.lua`); ставятся в профиль при установке |
 | [aliases/bot.lua](aliases/bot.lua) | Алиас `.бот ...` |

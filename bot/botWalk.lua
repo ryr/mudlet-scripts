@@ -225,6 +225,10 @@ function W.pulse()
       #Bot.route.final_steps > 0 then
       -- но и в бою (своём или группы) финальные действия не делаем
       if Bot.room_fight_wait() then return end
+      if Bot.groupCare and type(Bot.groupCare.gate) == "function"
+         and not Bot.groupCare.gate() then
+        return
+      end
       return W.final_pulse()
     end
     -- сначала бой: на входе в клетку удар по номеру запускает бой, даже если моб не агро
@@ -233,6 +237,11 @@ function W.pulse()
     end
     -- бой в комнате уже идёт (наш таргет пропал, партнёры добивают) — не уходим
     if Bot.room_fight_wait() then return end
+    -- после боёв в клетке проверяем согруппников (если группа >1)
+    if Bot.groupCare and type(Bot.groupCare.gate) == "function"
+       and not Bot.groupCare.gate() then
+      return
+    end
     if Bot.i > #Bot.route.steps then
       return Bot.finish_zone("маршрут пройден")
     end

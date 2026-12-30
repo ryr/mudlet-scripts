@@ -5126,6 +5126,179 @@ Bot.config.coinPickupWait = 2.0
 Bot.state, Bot.route, Bot.i = "idle", nil, 0
 Bot.coinPending = nil
 
+
+-- ===== 36. Группа: проверка согруппников после боя =====
+;(function()
+dofile(base .. "botGroup.lua")
+check(Bot.groupCare ~= nil and type(Bot.groupCare.plan) == "function",
+  "группа: модуль botGroup загружен")
+
+local function grow(name, pos, on_letters, nearby)
+  local effects = {
+    { letter = "Р", name = "Рядом", value = (nearby == false) and "Н" or "Д", on = nearby ~= false },
+  }
+  for ch in tostring(on_letters or ""):gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+    effects[#effects + 1] = { letter = ch, name = ch, value = "Д", on = true }
+  end
+  return { name = name, pos = pos, effects = effects }
+end
+
+local rows = {
+  grow("Барг", "Сидит", "ПХМЯСФУЗ"),          -- себя не обрабатываем
+  grow("Мряка", "Сидит", "ХСПФФ"),             -- Х/М, С, П, Ф
+  grow("Дэзжи", "спит", "МЯУЗ"),               -- спит, М, Я, У, З
+  grow("Далеко", "Сидит", "ПСЯ", false),       -- не Рядом — игнор
+  { name = "Таймер", pos = "Стоит",
+    effects = { { letter = "Р", on = true }, { letter = "Я", on = true, value = "0:52" } } },
+}
+local cmds = Bot.groupCare.plan(rows, "Барг")
+local expected = {
+  "гг !вст",
+  "гг !проснут",
+  "гг !к свобод.воля",
+  "гг !к слов.жиз",
+  "гг !к слов.све",
+  "гг !к обряд.очищ",
+  "сказ Мряка !осуш фляг.разру.закл",
+  "сказ Дэзжи !осуш фляг.разру.закл",
+}
+local same = #cmds == #expected
+if same then for i = 1, #expected do if cmds[i] ~= expected[i] then same = false end end end
+check(same, "группа: команды и порядок (позиция→Х/М→Я→С→П→Ф/У/З), себя/не рядом игнор, сказ без дублей" ..
+  (#cmds ~= #expected and (" (" .. #cmds .. " vs " .. #expected .. ")") or ""))
+
+-- фильтр: только Рядом и не себя
+local only_far = { grow("Барг", "Стоит", "П"), grow("Далеко", "Стоит", "П", false) }
+check(#Bot.groupCare.plan(only_far, "Барг") == 0,
+  "группа: свой персонаж и не-Рядом не дают команд")
+
+-- gate: после боя, ждём свежую таблицу группы, отправляем, ждём исчезновения
+sowui = sowui or {}
+local G = { rows = {}, data_version = 1, refresh_count = 0 }
+function G.refresh(force) G.refresh_count = G.refresh_count + 1 end
+sowui.group = G
+sowvar.char_name, sowvar.group_count = "Барг", 2
+Bot.config.groupCare = true
+Bot.config.groupCareTimeout, Bot.config.groupCareRepeat = 10, 3
+Bot.config.groupCareRefreshDelay, Bot.config.groupCareRefreshEvery = 1.5, 2
+Bot.state, Bot.paused = "walk", false
+Bot.room.vnum, msdp.ROOM = "777", { VNUM = "777", NAME = "Зал", EXITS = {} }
+Bot.cellFought = true
+Bot.groupCare.reset()
+G.rows = { grow("Барг", "Стоит", ""), grow("Мряка", "Стоит", "П") }
+G.data_version = 1
+G.refresh_count = 0
+sent = {}
+advance(0.1)
+check(Bot.groupCare.gate() == false and G.refresh_count == 1 and #sent == 0,
+  "группа: gate просит свежую таблицу и не пускает дальше")
+G.data_version = 2
+check(Bot.groupCare.gate() == false and #sent == 1 and sent[1] == "очистить",
+  "группа: перед первой гг !очистить сначала отдельно отправлена локальная команда очистить")
+Bot.groupCare.on_line("Очередь команд очищена.")
+check(Bot.groupCare.gate() == false and #sent == 2 and sent[2] == "гг !очистить",
+  "группа: после локальной очистки отправлена только гг !очистить")
+check(Bot.groupCare.gate() == false and #sent == 2,
+  "группа: остальные команды не уходят до подтверждения очистки")
+Bot.groupCare.on_line("Очередь команд очищена.")
+check(Bot.groupCare.gate() == false and #sent == 3 and
+  sent[3] == "гг !к обряд.очищ",
+  "группа: после «Очередь команд очищена.» отправлена команда П")
+advance(1.6)
+Bot.groupCare.gate()
+check(G.refresh_count >= 2, "группа: после паузы запрошено обновление таблицы")
+G.rows = { grow("Барг", "Стоит", ""), grow("Мряка", "Стоит", "") }
+G.data_version = 3
+check(Bot.groupCare.gate() == true,
+  "группа: аффект спал в свежей таблице — маршрут отпущен")
+check(Bot.groupCare.gate() == true, "группа: для этой клетки проверка уже выполнена")
+
+-- только сказ (Ф/У/З): гг !очистить не нужен
+Bot.groupCare.reset()
+G.rows = { grow("Барг", "Стоит", ""), grow("Мряка", "Стоит", "Ф") }
+G.data_version = 4
+G.refresh_count = 0
+sent = {}
+check(Bot.groupCare.gate() == false, "группа: сказ — старт")
+G.data_version = 5
+Bot.groupCare.gate()
+check(#sent == 1 and sent[1] == "сказ Мряка !осуш фляг.разру.закл",
+  "группа: для одного сказа гг !очистить не отправляется")
+
+-- повтор с паузой, пока аффект не спадает
+Bot.groupCare.reset()
+G.rows = { grow("Барг", "Стоит", ""), grow("Мряка", "Стоит", "П") }
+G.data_version = 10
+sent = {}
+check(Bot.groupCare.gate() == false, "группа: повтор — старт")
+G.data_version = 11
+Bot.groupCare.gate()
+check(#sent == 1 and sent[1] == "очистить",
+  "группа: повтор — первая отправка локальная очистить")
+Bot.groupCare.on_line("Очередь команд очищена.")
+Bot.groupCare.gate()
+check(#sent == 2 and sent[2] == "гг !очистить",
+  "группа: повтор — затем гг !очистить")
+Bot.groupCare.on_line("Очередь команд очищена.")
+Bot.groupCare.gate()
+check(#sent == 3 and sent[3] == "гг !к обряд.очищ",
+  "группа: повтор — после очистки отправлена команда")
+advance(1.6)
+G.data_version = 12
+Bot.groupCare.gate()
+check(#sent == 3, "группа: повтор — раньше groupCareRepeat не повторяем")
+advance(1.6)
+G.data_version = 13
+Bot.groupCare.gate()
+check(#sent == 4 and sent[4] == "гг !очистить",
+  "группа: повтор — локальную очистить второй раз не шлём, только гг !очистить")
+Bot.groupCare.on_line("Очередь команд очищена.")
+Bot.groupCare.gate()
+check(#sent == 5 and sent[5] == "гг !к обряд.очищ",
+  "группа: повтор — после паузы команды отправлены снова")
+
+-- таймаут: поле не спало — бот на паузе (.бот пауза)
+Bot.groupCare.reset()
+Bot.paused = false
+Bot.config.groupCareTimeout = 2
+G.rows = { grow("Барг", "Стоит", ""), grow("Мряка", "Стоит", "П") }
+G.data_version = 20
+Bot.groupCare.gate()
+G.data_version = 21
+Bot.groupCare.gate()
+advance(2.5)
+Bot.groupCare.gate()
+check(Bot.paused == true, "группа: по таймауту бот поставлен на паузу")
+Bot.paused = false
+Bot.config.groupCareTimeout = 10
+
+-- без боя и в одиночку проверка не запускается
+Bot.groupCare.reset()
+G.rows = { grow("Барг", "Стоит", ""), grow("Мряка", "Стоит", "П") }
+G.refresh_count = 0
+Bot.cellFought = false
+check(Bot.groupCare.gate() == true and G.refresh_count == 0,
+  "группа: без боя в клетке проверка не запускается")
+Bot.cellFought = true
+G.rows = { grow("Барг", "Стоит", "П") }
+sowvar.group_count = 1
+Bot.groupCare.reset()
+check(Bot.groupCare.gate() == true, "группа: один в группе — проверка не нужна")
+sowvar.group_count = 2
+
+-- флаг боя: старт боя в клетке и сброс при смене комнаты
+Bot.state = "idle"
+Bot.cellFought = false
+Bot.apply_prompt({ battle = true, target = "моб" })
+check(Bot.cellFought == true, "группа: старт боя отмечает клетку как боевую")
+Bot.on_msdp_room()
+Bot.room.vnum, msdp.ROOM = "777", { VNUM = "777", NAME = "Зал", EXITS = {} }
+Bot.on_msdp_room()
+msdp.ROOM = { VNUM = "778", NAME = "Сосед", EXITS = {} }
+Bot.on_msdp_room()
+check(Bot.cellFought == false, "группа: смена комнаты сбрасывает флаг боя")
+end)()
+
 io.write("\nИтог: ", errors == 0 and "все проверки пройдены" or (errors .. " ошибок"), "\n")
 os.exit(errors == 0 and 0 or 1)
 

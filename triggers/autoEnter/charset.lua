@@ -1,4 +1,5 @@
 -- exact: Enter Charset:
+-- exact: Enter charset:
 -- command: 3
 -- name: charset
 -- group: autoEnter

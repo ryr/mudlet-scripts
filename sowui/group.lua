@@ -25,6 +25,7 @@ end
 if Group.timer and type(killTimer) == "function" then pcall(killTimer, Group.timer) end
 
 Group.gen = (Group.gen or 0) + 1
+Group.data_version = tonumber(Group.data_version) or 0
 Group.handler = nil
 Group.timer = nil
 Group.section = nil
@@ -186,6 +187,26 @@ Group.effect_map = {
   ["Забв"] = "З", ["Забвение"] = "З",
 }
 
+-- Значение столбца аффекта: «Д», таймер «0:52», число > 0 — аффект активен;
+-- «Н», пусто, «-», «0:00» — нет.
+function Group.effect_active(value)
+  local v = trim(value)
+  if v == "" or v == "Н" or v == "-" then return false end
+  if v == "Д" then return true end
+  local h, m, sec = v:match("^(%d+):(%d%d):(%d%d)$")
+  if h then
+    return (tonumber(h) or 0) > 0 or (tonumber(m) or 0) > 0 or (tonumber(sec) or 0) > 0
+  end
+  local mm, ss = v:match("^(%d+):(%d%d)$")
+  if mm then
+    return (tonumber(mm) or 0) > 0 or (tonumber(ss) or 0) > 0
+  end
+  if v:match("^%d+$") then
+    return (tonumber(v) or 0) > 0
+  end
+  return false
+end
+
 function Group.effect_letter(name)
   local key = trim(name)
   if Group.effect_map[key] then return Group.effect_map[key] end
@@ -197,6 +218,13 @@ end
 --   остальные: Д -> red, иначе slate_grey.
 function Group.format_n(n)
   return string.format("%2s", tostring(n or ""))
+end
+
+-- Полоска H/M/V занимает 5 символов: если игра прислала меньше (### и т.п.),
+-- дополняем пробелами слева, чтобы столбцы не съезжали
+function Group.bar_pad(text)
+  local n = utf16_len(text or "")
+  return string.rep(" ", math.max(0, 5 - n))
 end
 
 function Group.effect_rgb(name, on)
@@ -396,7 +424,7 @@ function Group.parse_row(line, header, base)
       name = ef.name,
       letter = ef.letter,
       value = val,
-      on = (val == "Д"),
+      on = Group.effect_active(val),
     }
   end
 
@@ -421,6 +449,7 @@ function Group.finish()
   Group.header = nil
   if #rows > 0 then
     Group.rows = rows
+    Group.data_version = (Group.data_version or 0) + 1
     Group.updated_at = os.time and os.time() or 0
     Group.render()
     return true
@@ -693,9 +722,10 @@ function Group.render()
     local bars_len = 0
     local function add_bar(bar)
       if not bar or not bar.text or bar.text == "" then return end
-      if bars_buf == "" then bars_buf = default_tag end
-      bars_buf = bars_buf .. " "
-      bars_len = bars_len + 1 + text_len(bar.text)
+      local blen = text_len(bar.text)
+      local pad = Group.bar_pad(bar.text)
+      bars_buf = bars_buf .. default_tag .. " " .. pad
+      bars_len = bars_len + 1 + math.max(5, blen)
       if bar.colors and #bar.colors > 0 then
         for _, ch in ipairs(bar.colors) do
           bars_buf = bars_buf .. "<" .. ch.r .. "," .. ch.g .. "," .. ch.b .. ">" .. (ch.char or "")

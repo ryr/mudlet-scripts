@@ -97,6 +97,8 @@ check(r.effects[1].on == true and r.effects[2].on == false,
 -- ===== 2. N пустой / двузначный, выравнивание в 2 символа =====
 check(G.format_n("") == "  " and G.format_n("1") == " 1" and G.format_n("17") == "17",
   "N выровнен в 2 символа: '  ', ' 1', '17'")
+check(G.bar_pad("###") == "  " and G.bar_pad("##") == "   " and G.bar_pad("#####") == "",
+  "полоски короче 5 символов дополняются пробелами слева")
 local d1 = deleted_lines
 feed(HEADER)
 feed(DASH)
@@ -116,6 +118,14 @@ feed(ECHO)
 check(deleted_lines == d2 + 1, "эхо команды пгр удалено из main")
 local kept = G.on_line(" 1 Иван  1 #  ## #####  Стоит  Д Н Н Н Н Н Н Н Н Н")
 check(kept == false and deleted_lines == d2 + 1, "строка вне собираемой таблицы не удаляется")
+
+-- ===== 3b. активность аффекта: Д, таймер, число =====
+check(G.effect_active("Д") == true, "эффект Д активен")
+check(G.effect_active("Н") == false and G.effect_active("") == false, "Н/пусто не активны")
+check(G.effect_active("0:52") == true, "таймер 0:52 считается активным аффектом")
+check(G.effect_active("1:00:00") == true, "таймер 1:00:00 активен")
+check(G.effect_active("0:00") == false, "нулевой таймер не активен")
+check(G.effect_active("3") == true and G.effect_active("0") == false, "число: >0 активно, 0 нет")
 
 -- ===== 4. цвета букв аффектов =====
 local rr, rg, rb = G.effect_rgb("Рядом", true)

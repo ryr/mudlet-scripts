@@ -75,6 +75,14 @@ local config_defaults = {
   groupFightProbe   = 10,   -- сек: перепроверка комнаты look'ом, пока ждём
   groupFightIdle    = 5,    -- сек: тишина в боевых строках перед перепроверкой
   groupFightTimeout = 300,  -- сек: максимум ожидания боя (0 = без ограничения)
+  -- Проверка согруппников после боя в клетке перед переходом дальше (группа >1):
+  -- состояние берётся из sowui.group.rows, команды — см. botGroup.lua
+  groupCare         = true, -- включить проверку
+  groupCareTimeout  = 30,   -- сек: не исправилось — поставить бота на паузу
+  groupCareRepeat   = 3,    -- сек: пауза перед повтором команд
+  groupCareRefreshDelay = 1.5, -- сек: пауза после команд перед запросом группы
+  groupCareRefreshEvery = 2,   -- сек: повтор запроса группы, если ответа нет
+  groupCareClearWait = 1.5,    -- сек: ждём «Очередь команд очищена.» после гг !очистить
   -- Слепота: сервер показывает «Здесь темно…», а look обрабатывается вне очереди
   -- и приходит раньше заклинания снятия — бот «видит» пустую комнату. Пока не
   -- прозрели, маршрут стоит; через blindWait пробуем снять слепоту сами.
@@ -155,6 +163,8 @@ Bot.roomFightAt = Bot.roomFightAt or 0
 Bot.roomFightProbeAt = Bot.roomFightProbeAt or 0
 Bot.roomFightWarned = Bot.roomFightWarned or nil
 Bot.fightNoiseAt = Bot.fightNoiseAt or 0
+-- в текущей клетке был бой (наш или группы) — после него проверяем группу
+Bot.cellFought = Bot.cellFought or false
 -- каст заклинаний: getEpoch()-время, до которого персонаж занят кулдауном.
 -- См. Bot.cast_line/casting/busy и Bot.clear_queue.
 Bot.castUntil = Bot.castUntil or 0
@@ -650,7 +660,13 @@ function Bot.on_msdp_room()
   local vnum = r.VNUM and tostring(r.VNUM) or nil
   -- комната сменилась: значит движение всё-таки прошло — окно каста больше не
   -- держим (иначе после каста бот «залипал» бы на castBusy в новой комнате)
-  if vnum and vnum ~= Bot.room.vnum then Bot.cast_reset() end
+  if vnum and vnum ~= Bot.room.vnum then
+    Bot.cast_reset()
+    Bot.cellFought = false
+    if Bot.groupCare and type(Bot.groupCare.on_room) == "function" then
+      pcall(Bot.groupCare.on_room, vnum)
+    end
+  end
   Bot.room.vnum = vnum or Bot.room.vnum
   Bot.room.name = r.NAME and tostring(r.NAME) or Bot.room.name
   Bot.room.area = r.AREA and tostring(r.AREA) or Bot.room.area
@@ -706,6 +722,10 @@ end
 function Bot.set_room_fight(on)
   if on then
     if not Bot.roomFight then Bot.dbg("[room] в комнате идёт бой — маршрут ждёт") end
+    Bot.cellFought = true
+    if Bot.groupCare and type(Bot.groupCare.on_fight) == "function" then
+      pcall(Bot.groupCare.on_fight)
+    end
     Bot.roomFight = true
     Bot.roomFightAt = Bot.now()
     Bot.roomFightProbeAt = 0
@@ -1093,6 +1113,12 @@ function Bot.apply_prompt(p)
   if p.exits then Bot.exits = Bot.trim(p.exits) end
   Bot.battle = p.battle == true
   Bot.target = Bot.battle and (p.target or "") or ""
+  if not was and Bot.battle then
+    Bot.cellFought = true
+    if Bot.groupCare and type(Bot.groupCare.on_fight) == "function" then
+      pcall(Bot.groupCare.on_fight)
+    end
+  end
   if not was and Bot.battle and Bot.target ~= "" then
     Bot.safe("агрессор", Bot.learn_aggro, Bot.target)
   end
@@ -1363,6 +1389,9 @@ function Bot.on_text_line(line)
   if line:find("^ERROR:") or line:find("^Lua:") then
     Bot.dbg("[room] служебная строка Mudlet: " .. line)
     return
+  end
+  if Bot.groupCare and type(Bot.groupCare.on_line) == "function" then
+    pcall(Bot.groupCare.on_line, line)
   end
   -- промпт ловим здесь же: prompt-триггер в этой сборке Mudlet не даёт строку
   if Bot.is_prompt_line(line) then
@@ -3560,6 +3589,10 @@ end
 
 function Bot.walk_begin()
   Bot.coinPending = nil
+  Bot.cellFought = false
+  if Bot.groupCare and type(Bot.groupCare.reset) == "function" then
+    pcall(Bot.groupCare.reset)
+  end
   Bot.entryTarget = nil
   Bot.entryDeadline = 0
   Bot.transitBlock = nil
@@ -3617,6 +3650,10 @@ function Bot.stop(reason)
   Bot.waitUntil = 0
   Bot.lookPending = nil
   Bot.coinPending = nil
+  Bot.cellFought = false
+  if Bot.groupCare and type(Bot.groupCare.reset) == "function" then
+    pcall(Bot.groupCare.reset)
+  end
   Bot.set_room_fight(false)
   Bot.fightNoiseAt = 0
   Bot.entryTarget = nil
@@ -4949,7 +4986,12 @@ function Bot.command(cmd, arg)
     Bot.paused = on
     -- пауза снимает ожидание подъёма монет: после продолжения маршрут
     -- не должен стоять до старого дедлайна coinPickupWait
-    if on then Bot.coinPending = nil end
+    if on then
+      Bot.coinPending = nil
+      if Bot.groupCare and type(Bot.groupCare.reset) == "function" then
+        pcall(Bot.groupCare.reset)
+      end
+    end
     Bot.echo(on and "<orange>Пауза включена" or "<green>Пауза снята")
     if not on then
       if Bot.walk and Bot.walk.pulse then Bot.walk.pulse() end
