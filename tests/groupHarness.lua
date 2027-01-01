@@ -216,6 +216,75 @@ G.update_counts()
 check(sowvar.group_count == 2 and sowvar.pet_count == 4,
   "update_counts записывает числа в sowvar.group_count/pet_count")
 
+-- ===== 6c. полиморф: настоящее имя, кэш в группе, жёлтый цвет =====
+G.known_names = {}
+local plain_rows = {
+  { name = "Мряка", n = "", effects = { { name = "Рядом", letter = "Р", on = true } } },
+}
+G.resolve_names(plain_rows)
+check(plain_rows[1].name == "Мряка" and plain_rows[1].polymorph == false,
+  "полиморф: обычное имя запоминается, признак не выставлен")
+
+local poly_rows = {
+  { name = "ёжик", n = "", effects = {
+      { name = "Рядом", letter = "Р", on = true },
+      { name = "Полим", letter = "Ф", on = true },
+    } },
+}
+G.resolve_names(poly_rows)
+check(poly_rows[1].name == "Мряка" and poly_rows[1].polymorph == true,
+  "полиморф: животное заменено настоящим именем с того же места, polymorph=true")
+
+local poly2 = {
+  { name = "лось", n = "", effects = {
+      { name = "Рядом", letter = "Р", on = true },
+      { name = "Полиморф", letter = "Ф", on = true },
+    } },
+}
+G.resolve_names(poly2)
+check(poly2[1].name == "Мряка" and poly2[1].polymorph == true,
+  "полиморф: повторное обновление с другим животным оставляет настоящее имя")
+
+local after_rows = {
+  { name = "Мряка", n = "", effects = {
+      { name = "Рядом", letter = "Р", on = true },
+      { name = "Полим", letter = "Ф", on = false },
+    } },
+}
+G.resolve_names(after_rows)
+check(after_rows[1].name == "Мряка" and after_rows[1].polymorph == false,
+  "полиморф: после снятия эффекта имя обычное, признак сброшен")
+
+G.known_names = {}
+local no_cache = {
+  { name = "ёжик", n = "", effects = {
+      { name = "Рядом", letter = "Р", on = true },
+      { name = "Полим", letter = "Ф", on = true },
+    } },
+}
+G.resolve_names(no_cache)
+check(no_cache[1].name == "ёжик" and no_cache[1].polymorph == true,
+  "полиморф: без кэша остаётся имя из таблицы")
+
+local rendered = {}
+decho = function(name, text) rendered[#rendered + 1] = text end
+clearWindow = function() end
+getFont = function() return "Ubuntu Mono" end
+getFontSize = function() return 12 end
+local old_console, old_rows = G.console, G.rows
+G.console = { name = "SowGroupConsole", deleted = false, get_width = function() return 300 end }
+G.rows = { {
+  name = "Мряка", n = "", polymorph = true,
+  effects = {
+    { name = "Рядом", letter = "Р", on = true },
+    { name = "Полим", letter = "Ф", on = true },
+  },
+} }
+G.render()
+check(rendered[#rendered] and rendered[#rendered]:find("<255,255,0>Мряка", 1, true) ~= nil,
+  "полиморф: в панели имя настоящего игрока жёлтым")
+G.console, G.rows = old_console, old_rows
+
 -- ===== 7. перезагрузка модуля =====
 local gen_before, rows_before = G.gen, #G.rows
 assert(loadfile(MODULE_PATH))()

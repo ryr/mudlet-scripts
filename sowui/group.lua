@@ -39,6 +39,9 @@ Group.suppress_blank = false
 Group.header = nil
 Group.block_rows = {}
 Group.rows = type(Group.rows) == "table" and Group.rows or {}
+-- кэш настоящих имён по месту строки в таблице: [ключ] = имя; при полиморфе
+-- сервер заменяет имя на животное, строка остаётся на том же месте
+Group.known_names = type(Group.known_names) == "table" and Group.known_names or {}
 Group.last_request_at = 0
 Group.min_interval = 1.2
 Group.COMMAND = "пгр номер здор мана энер позиц рядом холд молч слеп яд бол полим прокл украс забв"
@@ -358,6 +361,48 @@ local function row_nearby(row)
   return false
 end
 
+-- Полиморф: в таблице группы активен эффект «Полим»/«Полиморф» (буква Ф).
+function Group.row_polymorphed(row)
+  if type(row) ~= "table" then return false end
+  for _, ef in ipairs(row.effects or {}) do
+    if ef.on == true then
+      local name = lower_text(ef.name or "")
+      if ef.letter == "Ф" or name:find("полим", 1, true) then return true end
+    end
+  end
+  return false
+end
+
+local function row_name_key(row, idx)
+  local n = trim(row and row.n or "")
+  if n ~= "" then return "n:" .. n end
+  return "i:" .. tostring(idx)
+end
+
+-- Подставить настоящие имена полиморфлённым игрокам (по месту в таблице).
+-- Имя-животное не запоминается; без записи в кэше остаётся имя из таблицы.
+function Group.resolve_names(rows)
+  local cache = Group.known_names
+  if type(cache) ~= "table" then cache = {}; Group.known_names = cache end
+  for idx, row in ipairs(rows or {}) do
+    if type(row) == "table" then
+      local raw = trim(row.name or "")
+      local key = row_name_key(row, idx)
+      local poly = Group.row_polymorphed(row)
+      row.polymorph = poly
+      if poly then
+        local real = cache[key]
+        if type(real) == "string" and real ~= "" then row.name = real
+        else row.name = raw end
+      else
+        row.name = raw
+        if raw ~= "" then cache[key] = raw end
+      end
+    end
+  end
+  return rows
+end
+
 -- Посчитать игроков и петов по строкам таблицы: только Рядом; петы — по
 -- именам из sowvar.pet_names (регистр/лишние пробелы не важны).
 function Group.counts(rows, pet_names)
@@ -526,6 +571,7 @@ function Group.finish()
   Group.block_rows = {}
   Group.header = nil
   if #rows > 0 then
+    Group.resolve_names(rows)
     Group.rows = rows
     Group.data_version = (Group.data_version or 0) + 1
     Group.updated_at = os.time and os.time() or 0
@@ -796,9 +842,11 @@ function Group.render()
     local name_field = name_left .. string.rep(" ", name_pad)
     local name_left_len = text_len(name_left)
     local name_field_len = text_len(name_field)
-    -- ЛД (обрыв связи, «*» у имени) — имя красным
-    local name_buf = default_tag .. n_prefix ..
-      (row.ld and "<255,0,0>" or "") .. name
+    -- полиморф — имя настоящего игрока жёлтым; ЛД (обрыв связи, «*») — красным
+    local name_color = ""
+    if row.polymorph then name_color = "<255,255,0>"
+    elseif row.ld then name_color = "<255,0,0>" end
+    local name_buf = default_tag .. n_prefix .. name_color .. name
     local name_left_buf = name_buf .. default_tag
     local name_field_buf = name_left_buf .. string.rep(" ", name_pad)
 

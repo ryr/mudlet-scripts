@@ -128,6 +128,7 @@ test:
 	lua tests/rebindHarness.lua
 	lua tests/minimapHarness.lua
 	lua tests/groupHarness.lua
+	lua tests/groupSummonHarness.lua
 	lua tests/fullControlHarness.lua
 	lua tests/sowuiLayoutHarness.lua
 	lua tests/affectsHarness.lua

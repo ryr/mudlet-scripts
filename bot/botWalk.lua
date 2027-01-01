@@ -323,6 +323,9 @@ function W.pulse()
       Bot.dbg("[wait] пауза " .. tostring(sec) .. "с (комната " .. tostring(step.room) .. ")")
       Bot.wait(sec)
       return
+    elseif step.solo then
+      Bot.set_group_solo(step.room)
+      Bot.i = Bot.i + 1
     elseif not step.dir then
       Bot.i = Bot.i + 1
     elseif step.room and Bot.vnum() == tostring(step.room) then
@@ -485,6 +488,9 @@ function W.final_pulse()
       Bot.dbg("[final] пауза " .. tostring(sec) .. "с")
       Bot.wait(sec)
       return
+    elseif step.solo then
+      Bot.set_group_solo(step.room)
+      Bot.final_i = Bot.final_i + 1
     else
       Bot.warn("<orange>final_steps: шаг " .. tostring(Bot.final_i) ..
         " пропущен (поддерживаются cmd/wait/trigger)")

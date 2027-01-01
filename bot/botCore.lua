@@ -164,6 +164,10 @@ Bot.roomFightWarned = Bot.roomFightWarned or nil
 Bot.fightNoiseAt = Bot.fightNoiseAt or 0
 -- в текущей клетке был бой (наш или группы) — после него проверяем группу
 Bot.cellFought = Bot.cellFought or false
+-- комната-якорь шага .соло: пока группа намеренно оставлена здесь (игрок ушёл
+-- в другую клетку), автоматический призыв «сумм» не вызывается; сбрасывается
+-- при возврате в эту комнату, старте/стопе прохода
+Bot.groupSoloRoom = Bot.groupSoloRoom or nil
 -- каст заклинаний: getEpoch()-время, до которого персонаж занят кулдауном.
 -- См. Bot.cast_line/casting/busy и Bot.clear_queue.
 Bot.castUntil = Bot.castUntil or 0
@@ -652,6 +656,36 @@ function Bot.vnum()
   return Bot.room.vnum or ""
 end
 
+-- активен ли режим «иду один» из шага .соло (группа осталась в другой клетке)
+function Bot.group_solo_active()
+  local anchor = Bot.groupSoloRoom
+  if not anchor or tostring(anchor) == "" then return false end
+  local v = tostring(Bot.vnum() or "")
+  return v ~= "" and v ~= tostring(anchor)
+end
+
+-- сбросить временный игнор неудачного призыва (старт/стоп прохода)
+function Bot.summon_reset()
+  local sw = rawget(_G, "sow")
+  local M = type(sw) == "table" and sw.GroupSummon or nil
+  if type(M) == "table" and type(M.reset) == "function" then
+    pcall(M.reset)
+  end
+end
+
+-- запомнить комнату, где группа остаётся по шагу .соло
+function Bot.set_group_solo(room)
+  local v = tostring(Bot.vnum() or "")
+  if v == "" then v = tostring(room or "") end
+  if v == "" then
+    Bot.groupSoloRoom = nil
+    return nil
+  end
+  Bot.groupSoloRoom = v
+  Bot.dbg("[solo] группа остаётся в комнате " .. v .. " — призыв отключён")
+  return v
+end
+
 -- обновление комнаты по MSDP (событие msdp.ROOM)
 function Bot.on_msdp_room()
   local r = msdp and msdp.ROOM
@@ -662,6 +696,10 @@ function Bot.on_msdp_room()
   if vnum and vnum ~= Bot.room.vnum then
     Bot.cast_reset()
     Bot.cellFought = false
+    if Bot.groupSoloRoom and tostring(Bot.groupSoloRoom) == tostring(vnum) then
+      Bot.groupSoloRoom = nil
+      Bot.dbg("[solo] вернулся в комнату группы " .. tostring(vnum) .. " — призыв снова разрешён")
+    end
     if Bot.groupCare and type(Bot.groupCare.on_room) == "function" then
       pcall(Bot.groupCare.on_room, vnum)
     end
@@ -1721,6 +1759,7 @@ function Bot.save_zone(name, data)
     end
     if step.timeout then parts[#parts + 1] = "timeout = " .. tostring(step.timeout) end
     if step.wait then parts[#parts + 1] = "wait = " .. tostring(step.wait) end
+    if step.solo then parts[#parts + 1] = "solo = true" end
     if step.room then parts[#parts + 1] = "room = " .. tostring(step.room) end
     f:write(indent .. "{ " .. table.concat(parts, ", ") .. " },\n")
   end
@@ -3111,6 +3150,14 @@ function Bot.record_wait(sec)
     (now_room and ("в комнате " .. tostring(Bot.vnum())) or "(после подтверждения хода)"))
 end
 
+-- шаг .соло: дальше игрок идёт один, группа остаётся в этой комнате
+function Bot.record_solo()
+  Bot.record_expire()
+  local now_room = Bot.record_push({ solo = true })
+  Bot.echo("<cyan>[запись]<reset> дальше один (группа остаётся, призыв отключён) " ..
+    (now_room and ("в комнате " .. tostring(Bot.vnum())) or "(после подтверждения хода)"))
+end
+
 -- ожидание сообщения записано: шаг { trigger = "..." } в маршруте
 function Bot.record_trigger(text)
   Bot.record_expire()
@@ -3690,6 +3737,8 @@ end
 function Bot.walk_begin()
   Bot.coinPending = nil
   Bot.cellFought = false
+  Bot.groupSoloRoom = nil
+  Bot.summon_reset()
   if Bot.groupCare and type(Bot.groupCare.reset) == "function" then
     pcall(Bot.groupCare.reset)
   end
@@ -3751,6 +3800,8 @@ function Bot.stop(reason)
   Bot.lookPending = nil
   Bot.coinPending = nil
   Bot.cellFought = false
+  Bot.groupSoloRoom = nil
+  Bot.summon_reset()
   if Bot.groupCare and type(Bot.groupCare.reset) == "function" then
     pcall(Bot.groupCare.reset)
   end
@@ -5004,6 +5055,7 @@ function Bot.step_desc(step)
   if step.dir then return tostring(step.dir) end
   if step.cmd then return tostring(step.cmd) end
   if step.wait then return "пауза " .. tostring(step.wait) .. "с" end
+  if step.solo then return "дальше один (без призыва)" end
   return "?"
 end
 

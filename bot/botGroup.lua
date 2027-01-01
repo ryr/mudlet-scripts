@@ -17,6 +17,10 @@
 --   Ф/У/З → сказ <имя> !осуш фляг.разру.закл.
 -- В первом пакете после боя всегда (после очистки) уходит гг !оде все —
 -- во время боя могут выбить оружие из рук.
+-- Перед дебаффами вызывается локальный «сумм» (без гг !сумм): если кто-то
+-- из игроков группы онлайн и не «Рядом», бот призывает его (sow.GroupSummon),
+-- ждёт свежую таблицу и только потом отправляет лечение. В комнате после
+-- шага .соло (группа намеренно оставлена) призыв не вызывается.
 -- После отправки ждёт свежее обновление группы (sowui.group.data_version),
 -- при необходимости повторяет команды с паузой; по таймауту ставит бота на
 -- паузу (эквивалент «.бот пауза»).
@@ -36,6 +40,7 @@ GC.active = nil
 GC.done_room = nil
 GC.warnedMissing = false
 GC.warnedNoChar = false
+GC.warnedNoSummon = false
 Bot.groupCare = GC
 
 local UTF8_CHAR = "[%z\1-\127\194-\244][\128-\191]*"
@@ -49,6 +54,8 @@ local function fold(s)
   if type(Bot.fold) == "function" then return Bot.fold(s) end
   return tostring(s or ""):lower()
 end
+
+local HOLD_CMD = "гг !к свобод.воля"
 
 local NAME_LETTER = {
   ["Рядом"] = "Р", ["Ряд"] = "Р",
@@ -80,7 +87,11 @@ end
 
 -- Список команд по текущей таблице группы (чистая функция, без отправки).
 -- char_name — имя своего персонажа: его строка игнорируется.
-function GC.plan(rows, char_name)
+-- flask_sent — таблица уже отправленных фляг (по имени): фляга после боя
+-- уходит один раз и не повторяется, пока эффект ещё виден в таблице.
+-- hold_sent — команда холда/молчи уже отправлена в этой клетке: без повторов.
+-- Второе возвращаемое значение — список отправляемых фляг-команд.
+function GC.plan(rows, char_name, flask_sent, hold_sent)
   local cmds = {}
   local need_sit, need_sleep = false, false
   local need_free, need_life, need_light, need_clean = false, false, false, false
@@ -117,14 +128,20 @@ function GC.plan(rows, char_name)
   -- последовательность: позиция, Х/М, Я, С, П, остальное (Ф/У/З)
   if need_sit then cmds[#cmds + 1] = "гг !вст" end
   if need_sleep then cmds[#cmds + 1] = "гг !проснут" end
-  if need_free then cmds[#cmds + 1] = "гг !к свобод.воля" end
+  if need_free and not hold_sent then cmds[#cmds + 1] = HOLD_CMD end
   if need_life then cmds[#cmds + 1] = "гг !к слов.жиз" end
   if need_light then cmds[#cmds + 1] = "гг !к слов.све" end
   if need_clean then cmds[#cmds + 1] = "гг !к обряд.очищ" end
+  local flask_cmds = {}
   for _, name in ipairs(names) do
-    cmds[#cmds + 1] = "сказ " .. name .. " !осуш фляг.разру.закл"
+    local key = fold(name)
+    if not (flask_sent and flask_sent[key]) then
+      local cmd = "сказ " .. name .. " !осуш фляг.разру.закл"
+      cmds[#cmds + 1] = cmd
+      flask_cmds[#flask_cmds + 1] = { name = name, key = key, cmd = cmd }
+    end
   end
-  return cmds
+  return cmds, flask_cmds
 end
 
 local function group_module()
@@ -132,6 +149,41 @@ local function group_module()
   local G = type(sw) == "table" and sw.group or nil
   if type(G) == "table" and type(G.rows) == "table" then return G end
   return nil
+end
+
+local function summon_module()
+  local sw = rawget(_G, "sow")
+  local M = type(sw) == "table" and sw.GroupSummon or nil
+  if type(M) == "table" and type(M.eligible) == "function"
+     and type(M.commands) == "function" then
+    return M
+  end
+  return nil
+end
+
+local function summon_names(G, now)
+  local M = summon_module()
+  if not M then
+    if not GC.warnedNoSummon then
+      GC.warnedNoSummon = true
+      Bot.warn("<orange>Группа: sow.GroupSummon не найден — призыв отставших отключён")
+    end
+    return {}
+  end
+  if type(Bot.group_solo_active) == "function" and Bot.group_solo_active() then
+    return {}
+  end
+  local ok, names = pcall(M.eligible, G and G.rows or {}, Bot.profile("char_name"), now)
+  if ok and type(names) == "table" then return names end
+  return {}
+end
+
+local function summon_commands(G, now)
+  local M = summon_module()
+  if not M then return {} end
+  local ok, cmds = pcall(M.commands, G and G.rows or {}, Bot.profile("char_name"), now)
+  if ok and type(cmds) == "table" then return cmds end
+  return {}
 end
 
 local function version_of(G)
@@ -172,7 +224,7 @@ end
 local function timeout_pause(G, A)
   local timeout = tonumber(Bot.config.groupCareTimeout) or 30
   local rows = G and G.rows or {}
-  local cmds = GC.plan(rows, Bot.profile("char_name"))
+  local cmds = GC.plan(rows, Bot.profile("char_name"), A and A.flask_sent, A and A.hold_sent)
   local detail = (#cmds > 0) and ("осталось: " .. table.concat(cmds, " | "))
     or "не удалось дождаться обновления группы"
   GC.active = nil
@@ -233,6 +285,8 @@ function GC.gate()
       wait_version = ver,
       eval_version = ver,
       last_send_at = 0,
+      flask_sent = {},
+      hold_sent = false,
       next_refresh_at = now + refresh_every,
     }
     request_refresh(G)
@@ -289,9 +343,16 @@ function GC.gate()
   end
 
   -- phase == "evaluate": свежая таблица группы
-  local cmds = GC.plan(G.rows or {}, Bot.profile("char_name"))
+  local cmds, flask_cmds = GC.plan(G.rows or {}, Bot.profile("char_name"), A.flask_sent, A.hold_sent)
+  local flask_by_cmd = {}
+  for _, item in ipairs(flask_cmds or {}) do
+    flask_by_cmd[item.cmd] = item
+  end
   local equip_pending = not A.equip_sent
-  if #cmds == 0 and not equip_pending then
+  local names = summon_names(G, now)
+  local scmds = (#names > 0) and summon_commands(G, now) or {}
+  local need_summon = #scmds > 0
+  if #cmds == 0 and not equip_pending and not need_summon then
     GC.active = nil
     GC.done_room = room
     Bot.dbg("[группа] все рядом стоящие в порядке")
@@ -303,6 +364,52 @@ function GC.gate()
     return false
   end
   if Bot.coin_waiting and Bot.coin_waiting() then return false end
+
+  if need_summon then
+    if A.last_summon_at and (now - A.last_summon_at) < repeat_sec then
+      A.phase = "cooldown"
+      A.cooldown_until = A.last_summon_at + repeat_sec
+      return false
+    end
+    local slog = {}
+    local sany = false
+    -- первым пакетом после боя (после очистки) экипируем группу, лечение
+    -- откладываем до призыва отставших
+    if equip_pending then
+      if not A.self_cleared then
+        if not Bot.send("очистить") then return false end
+        A.self_cleared = true
+        slog[#slog + 1] = "очистить"
+        sany = true
+      end
+      if not Bot.send("гг !очистить") then return false end
+      slog[#slog + 1] = "гг !очистить"
+      sany = true
+      if not Bot.send("гг !оде все") then return false end
+      A.equip_sent = true
+      slog[#slog + 1] = "гг !оде все"
+      sany = true
+    end
+    local sent_summon = false
+    for _, cmd in ipairs(scmds) do
+      if Bot.send(cmd) then
+        slog[#slog + 1] = cmd
+        sany = true
+        sent_summon = true
+      else
+        break
+      end
+    end
+    if not sany then return false end
+    Bot.dbg("[группа] отправлено: " .. table.concat(slog, " | "))
+    if sent_summon then
+      A.last_summon_at = now
+      A.wait_version = ver
+      A.phase = "wait"
+      A.next_refresh_at = now + refresh_delay
+    end
+    return false
+  end
 
   local sent_log = {}
   local sent_any = false
@@ -334,6 +441,9 @@ function GC.gate()
     if Bot.send(cmd) then
       sent_log[#sent_log + 1] = cmd
       sent_any = true
+      local fitem = flask_by_cmd[cmd]
+      if fitem then A.flask_sent[fitem.key] = true end
+      if cmd == HOLD_CMD then A.hold_sent = true end
     end
   end
   if not sent_any then return false end

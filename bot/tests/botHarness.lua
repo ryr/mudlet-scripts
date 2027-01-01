@@ -206,6 +206,7 @@ dofile(base .. "botWalk.lua")
 dofile(base .. "botCombat.lua")
 dofile(base .. "../sowui/botPanel.lua")
 dofile(base .. "mapperEchoFix.lua")
+dofile(base .. "../scripts/groupSummon.lua")
 
 -- Старые тесты меняют комнату через msdp.ROOM, не присылая полный блок текста;
 -- для совместимости считаем, что блок уже пришёл. Новые тесты свежести комнаты
@@ -2009,10 +2010,17 @@ Bot.record_wait(3)
 check(#Bot.record.steps == 4 and Bot.record.steps[4].wait == 3,
   "пауза записана шагом { wait = 3 }")
 
+Bot.record_solo()
+check(#Bot.record.steps == 5 and Bot.record.steps[5].solo == true,
+  "шаг .соло записан как { solo = true }")
+
 Bot.command("запись", "стоп")
 local qroute = Bot.load_zone("qzone")
-check(qroute ~= nil and #qroute.steps == 4, "маршрут с паузой сохранён")
+check(qroute ~= nil and #qroute.steps == 5, "маршрут с паузой и .соло сохранён")
 check(qroute ~= nil and qroute.steps[4].wait == 3, "wait сохранился в файле")
+check(qroute ~= nil and qroute.steps[5].solo == true, "solo сохранился в файле")
+check(Bot.step_desc(qroute.steps[5]) == "дальше один (без призыва)",
+  "solo отображается в описании шага")
 
 -- выполнение паузы при проходе
 Bot.route, Bot.i = qroute, 4
@@ -5264,6 +5272,174 @@ G.data_version = 34
 check(Bot.groupCare.gate() == true and #sent == 3 and
   sent[1] == "очистить" and sent[2] == "гг !очистить" and sent[3] == "гг !оде все",
   "группа: новый бой в клетке — очистить + гг !очистить + гг !оде все снова")
+
+-- призыв отставших онлайн-игроков перед дебаффами
+sow.GroupSummon.reset()
+Bot.groupCare.reset()
+G.rows = { grow("Барг", "Стоит", ""), grow("Цвахер", "Стоит", "", false) }
+G.data_version = 40
+sent = {}
+check(Bot.groupCare.gate() == false, "группа: призыв — старт")
+G.data_version = 41
+check(Bot.groupCare.gate() == false and #sent == 4 and
+  sent[1] == "очистить" and sent[2] == "гг !очистить" and
+  sent[3] == "гг !оде все" and sent[4] == "к призыв Цвахер",
+  "группа: после очистки и оде все призван онлайн не-рядом")
+advance(1.6)
+G.rows = { grow("Барг", "Стоит", ""), grow("Цвахер", "Стоит", "") }
+G.data_version = 42
+check(Bot.groupCare.gate() == true and #sent == 4,
+  "группа: после призыва игрок рядом — маршрут отпущен")
+
+-- ошибка призыва: игрок игнорируется, сразу уходят дебаффы без повтора призыва
+sow.GroupSummon.reset()
+Bot.groupCare.reset()
+G.rows = {
+  grow("Барг", "Стоит", ""),
+  grow("Цвахер", "Стоит", "", false),
+  grow("Мряка", "Стоит", "П"),
+}
+G.data_version = 50
+sent = {}
+check(Bot.groupCare.gate() == false, "группа: ошибка призыва — старт")
+G.data_version = 51
+Bot.groupCare.gate()
+check(#sent == 4 and sent[4] == "к призыв Цвахер",
+  "группа: перед дебаффами сначала призыв")
+sow.GroupSummon.on_fail("Цвахера")
+advance(1.6)
+G.data_version = 52
+Bot.groupCare.gate()
+check(#sent == 6 and sent[5] == "гг !очистить" and sent[6] == "гг !к обряд.очищ",
+  "группа: после «не можете призвать» игрок игнорируется и уходят дебаффы")
+advance(1.6)
+G.data_version = 53
+Bot.groupCare.gate()
+check(#sent == 6 and not (sent[#sent] == "к призыв Цвахер"),
+  "группа: игнорируемого игрока больше не призываем")
+
+-- фляга после дебаффов уходит один раз, даже если эффект остался в таблице
+sow.GroupSummon.reset()
+Bot.groupCare.reset()
+G.rows = { grow("Барг", "Стоит", ""), grow("Мряка", "Стоит", "ПФ") }
+G.data_version = 70
+sent = {}
+check(Bot.groupCare.gate() == false, "группа: фляга — старт")
+G.data_version = 71
+Bot.groupCare.gate()
+check(#sent == 5 and sent[4] == "гг !к обряд.очищ" and
+  sent[5] == "сказ Мряка !осуш фляг.разру.закл",
+  "группа: фляга уходит после дебаффов")
+advance(1.6)
+G.data_version = 72
+Bot.groupCare.gate()
+check(#sent == 5, "группа: фляга не повторяется сразу")
+advance(1.6)
+G.data_version = 73
+Bot.groupCare.gate()
+check(#sent == 7 and sent[6] == "гг !очистить" and sent[7] == "гг !к обряд.очищ",
+  "группа: повтор дебаффов без повторной фляги")
+local flask_count = 0
+for _, cmd in ipairs(sent) do
+  if cmd:find("^сказ .* !осуш фляг%.разру%.закл$") then flask_count = flask_count + 1 end
+end
+check(flask_count == 1, "группа: фляга отправлена ровно один раз")
+advance(1.6)
+G.rows = { grow("Барг", "Стоит", ""), grow("Мряка", "Стоит", "") }
+G.data_version = 74
+check(Bot.groupCare.gate() == true, "группа: после фляги и дебаффов маршрут продолжается")
+
+-- холд/молчи: команда отправляется один раз, без ретраев
+sow.GroupSummon.reset()
+Bot.groupCare.reset()
+G.rows = { grow("Барг", "Стоит", ""), grow("Мряка", "Стоит", "Х") }
+G.data_version = 80
+sent = {}
+Bot.paused = false
+check(Bot.groupCare.gate() == false, "группа: холд — старт")
+G.data_version = 81
+Bot.groupCare.gate()
+check(#sent == 4 and sent[4] == "гг !к свобод.воля",
+  "группа: холд отправлен один раз")
+advance(1.6)
+G.data_version = 82
+check(Bot.groupCare.gate() == true and #sent == 4,
+  "группа: оставшийся холд не ретраится и не ставит на паузу")
+check(Bot.paused == false, "группа: из-за холда паузы нет")
+
+-- холд + другой дебафф: холд один раз, другой дебафф ретраится
+Bot.groupCare.reset()
+G.rows = { grow("Барг", "Стоит", ""), grow("Мряка", "Стоит", "ХП") }
+G.data_version = 90
+sent = {}
+check(Bot.groupCare.gate() == false, "группа: холд+дебафф — старт")
+G.data_version = 91
+Bot.groupCare.gate()
+check(#sent == 5 and sent[4] == "гг !к свобод.воля" and sent[5] == "гг !к обряд.очищ",
+  "группа: холд и дебафф ушли вместе")
+advance(1.6)
+G.data_version = 92
+Bot.groupCare.gate()
+check(#sent == 5, "группа: до паузы повтор не уходит")
+advance(1.6)
+G.data_version = 93
+Bot.groupCare.gate()
+check(#sent == 7 and sent[6] == "гг !очистить" and sent[7] == "гг !к обряд.очищ",
+  "группа: повтор только дебаффа, холд не повторяется")
+local hold_count = 0
+for _, cmd in ipairs(sent) do
+  if cmd == "гг !к свобод.воля" then hold_count = hold_count + 1 end
+end
+check(hold_count == 1, "группа: холд отправлен ровно один раз")
+
+-- новый бой в той же клетке снова даёт одну команду холда
+Bot.groupCare.on_fight()
+G.rows = { grow("Барг", "Стоит", ""), grow("Мряка", "Стоит", "М") }
+G.data_version = 100
+sent = {}
+check(Bot.groupCare.gate() == false, "группа: новый бой с молчи — старт")
+G.data_version = 101
+Bot.groupCare.gate()
+check(#sent == 4 and sent[4] == "гг !к свобод.воля",
+  "группа: после нового боя молчи снова отправлено один раз")
+advance(1.6)
+G.data_version = 102
+check(Bot.groupCare.gate() == true and #sent == 4,
+  "группа: молчи после нового боя не ретраится")
+
+-- шаг .соло: пока группа оставлена в другой комнате, призыв не вызывается;
+-- вернулись в комнату-якорь — запрет снят
+sow.GroupSummon.reset()
+Bot.groupCare.reset()
+Bot.cellFought = false
+Bot.groupSoloRoom = nil
+Bot.state = "idle"
+Bot.room.vnum, msdp.ROOM = "900", { VNUM = "900", NAME = "Зал", EXITS = {} }
+Bot.set_group_solo("900")
+check(Bot.groupSoloRoom == "900" and not Bot.group_solo_active(),
+  "соло: в комнате-якоре призыв разрешён")
+msdp.ROOM = { VNUM = "901", NAME = "Коридор", EXITS = {} }
+Bot.on_msdp_room()
+check(Bot.groupSoloRoom == "900" and Bot.group_solo_active(),
+  "соло: ушёл из комнаты-якоря — призыв отключён")
+Bot.state = "walk"
+Bot.cellFought = true
+Bot.paused = false
+G.rows = { grow("Барг", "Стоит", ""), grow("Цвахер", "Стоит", "", false) }
+G.data_version = 60
+sent = {}
+Bot.groupCare.reset()
+check(Bot.groupCare.gate() == false, "соло: проверка группы стартует")
+G.data_version = 61
+check(Bot.groupCare.gate() == true and #sent == 3 and
+  sent[1] == "очистить" and sent[2] == "гг !очистить" and sent[3] == "гг !оде все",
+  "соло: в чужой комнате сумм не вызывается, уходит только очистка и оде все")
+msdp.ROOM = { VNUM = "900", NAME = "Зал", EXITS = {} }
+Bot.on_msdp_room()
+check(Bot.groupSoloRoom == nil and not Bot.group_solo_active(),
+  "соло: возврат в комнату-якорь снимает запрет")
+Bot.state = "walk"
+Bot.cellFought = true
 
 -- таймаут: поле не спало — бот на паузе (.бот пауза)
 Bot.groupCare.reset()

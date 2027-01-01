@@ -184,6 +184,7 @@ return {
     { dir = "юг", room = 116069 },
     { cmd = "гг !отд", room = 116069 },
     { cmd = "вст", room = 116069 },
+    { solo = true, room = 116069 },
     { dir = "юг", room = 116101 },
     { cmd = "гг !вст", room = 116101 },
     { dir = "юг", room = 116102 },
